@@ -79,11 +79,9 @@ UnpackerTCProcInterfaceEMPAndDirect.exe: stage1-PRR/UnpackerTCProcInterfaceEMPAn
 TestEMP: EMPTools/test.cpp EMPTools/CMSSWCode/L1Trigger/DemonstratorTools/src/*
 	g++  EMPTools/test.cpp EMPTools/CMSSWCode/L1Trigger/DemonstratorTools/src/* -IEMPTools/CMSSWCode/ -IEMPTools/HLS_arbitrary_Precision_Types/include/  -lboost_iostreams -lz -llzma -o TestEMP.exe
 
-EmulTowerPRRTest.exe: stage1-PRR/EmulTowerPRRTest.cpp EMPTools/CMSSWCode/L1Trigger/DemonstratorTools/src/*
-	g++ $(CPPFLAGS) -c TPGStage1Emulation/Utilities.cpp -o Utilities.o
-	g++ $(CPPFLAGS) -c TPGStage1Emulation/TowerSums.cpp -o TowerSums.o	
-	g++ $(LDFLAGS) $(CPPFLAGS) stage1-PRR/EmulTowerPRRTest.cpp EMPTools/CMSSWCode/L1Trigger/DemonstratorTools/src/* -I$(BOOST)/include -IEMPTools/CMSSWCode/ -IEMPTools/HLS_arbitrary_Precision_Types/include/ `root-config --libs --cflags` -lboost_iostreams -lz -llzma -l yaml-cpp -lm Utilities.o TowerSums.o -o EmulTowerPRRTest.exe
-	rm *.o	
+.PHONY: EmulTowerPRRTest.exe
+EmulTowerPRRTest.exe:
+	$(MAKE) -f Makefile.towers EmulTowerPRRTest.exe
 
 readNTuple.exe: test-stage2_Nov24/readNTuple.cpp inc/*.*  TPGStage2Emulation/*.hh
 	g++ $(CPPFLAGSSTAGE2) test-stage2_Nov24/readNTuple.cpp `root-config --libs --cflags` -o readNTuple.exe

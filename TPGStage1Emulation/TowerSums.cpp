@@ -7,7 +7,6 @@
 //=================
 TowerSums::TowerSums()
 {
-   utilities = new Utilities();
 }
 //=================
 
@@ -75,173 +74,75 @@ pair<int, int> TowerSums::getParametersFromVhFile( const string& inputFileName )
 
 
 //==================================================================================================================
-vector<vector<int>> TowerSums::vhArchInputToArray_CE_E( const string& inputFileName, int output_size, int input_size )
-{
-   
-   // A 2D vector with output_size rows and input_size columns, where all elements are initialized to 0.
-   vector<vector<int>> output(output_size, vector<int>(input_size, 0));
-   
-   ifstream f(inputFileName);
+namespace {
+vector<vector<int>> mappingRows(const string& path, int outputs, int tupleWidth) {
+   if (outputs < 0) throw invalid_argument("Negative mapping output count");
+   ifstream file(path);
+   if (!file) throw runtime_error("Cannot open mapping: " + path);
+   vector<vector<int>> rows(outputs);
+   vector<bool> seen(outputs, false);
+   regex record(R"(/\*\s*out(\d+)[^*]*\*/\s*(.*))");
    string line;
-   int counter{-1};
-   int counter_preamble{5}; // Since architecture starts at sixth row from the top (zero indexed)
-
-
-   // Check 2D vector
-//   for (const auto& row : output)
-//   {
-//      for( int element : row )
-//      {
-//         cout << element << " ";
-//      }
-//      cout << endl;
-//   }
-
-
-   if (f.is_open())
-   {
-      while (getline(f, line))
-      {         
-         counter++;
-//         cout << line << endl;
-
-         if (counter > counter_preamble)
-         {
-            if (line.find("*/") == string::npos) continue;
-              
-            auto start_index = line.find("*/") + 3;
-//            cout << "start_index = " << start_index << endl;
-            auto tempString = line.substr(start_index);
-//            cout << "tempString = " << tempString << endl;
-            
-            stringstream iss(tempString);
-            string token;
-            
-            vector<string> tempString_variable;
-
-            while (getline(iss, token, ','))
-            {
-               token.erase(remove(token.begin(), token.end(), ' '), token.end());
-               tempString_variable.push_back(token);  
-            }
-                                   
-            // getline does not retain an empty field after a trailing comma.
-            // The final token is a real mapping weight and must be kept.
-                                   
-            if (tempString_variable.size() > 1)
-            {
-               int counter1 = 1;
-                            
-               for (int i = 0; i < stoi(tempString_variable[0]); i++)
-               {
-                  output[counter - counter_preamble - 1][stoi(tempString_variable[counter1])] = stoi(tempString_variable[counter1 + 1]);
-                  counter1 += 2;
-               }
-            } // end if
-         
-         } // end if
-      } // end while
-      
-      f.close();
-   
-   } // end if
-    
-   return output;
+   smatch match;
+   while (getline(file, line)) {
+      if (!regex_search(line, match, record)) continue;
+      const auto index = stoull(match[1]);
+      if (index >= rows.size() || seen[index])
+         throw invalid_argument("Duplicate or out-of-range tower index in " + path);
+      string payload = match[2];
+      replace(payload.begin(), payload.end(), ',', ' ');
+      replace(payload.begin(), payload.end(), ';', ' ');
+      istringstream fields(payload);
+      vector<int> values;
+      int value;
+      while (fields >> value) values.push_back(value);
+      if (!fields.eof() || values.empty() || values[0] < 0 ||
+          values.size() != 1 + static_cast<size_t>(values[0]) * tupleWidth)
+         throw invalid_argument("Malformed mapping row in " + path);
+      rows[index] = vector<int>(values.begin() + 1, values.end());
+      seen[index] = true;
+   }
+   if (find(seen.begin(), seen.end(), false) != seen.end())
+      throw invalid_argument("Missing tower rows in mapping: " + path);
+   return rows;
 }
-//==================================================================================================================
-
-
-
-//==============================================================================================================================================
-vector<vector<vector<int>>> TowerSums::vhArchInputToArray_CE_H( const string& inputFileName, int output_size, int input_size, const string& STC )
-{
-   
-   int number_of_subchannels;
-   
-   if (STC == "STC4")
-   {
-      number_of_subchannels = 12;
-   }
-   else if (STC == "STC16")
-   {
-      number_of_subchannels = 3;
-   }
-   else if (STC == "oneSize")
-   {
-      number_of_subchannels = 6;
-   }
-   else
-   {
-      cout << "Unknown STC architecture! Please use STC4 or STC16 parameters." << endl;
-      exit(0);
-   }
-   
-   
-   vector<vector<vector<int>>> output(output_size, vector<vector<int>>(input_size, vector<int>(number_of_subchannels, 0)));
-   
-   
-   ifstream f(inputFileName);
-   string line;
-   int counter{-1};
-   int counter_preamble{5}; // Since architecture starts at sixth row from the top (zero indexed)
-
-   if (f.is_open())
-   {
-      while (getline(f, line))
-      {         
-         counter++;
-//         cout << line << endl;
-
-         if (counter > counter_preamble)
-         {
-            if (line.find("*/") == string::npos) continue;
-              
-            auto start_index = line.find("*/") + 3;
-//            cout << "start_index = " << start_index << endl;
-            auto tempString = line.substr(start_index);
-//            cout << "tempString = " << tempString << endl;
-            
-            stringstream iss(tempString);
-            string token;
-            
-            vector<string> tempString_variable;
-
-            while (getline(iss, token, ','))
-            {
-               token.erase(remove(token.begin(), token.end(), ' '), token.end());
-               tempString_variable.push_back(token);  
-            }
-                                   
-            // Keep the final mapping weight (also for files with LF endings).
-            
-
-            if (tempString_variable.size() > 1)
-            {
-               int counter1 = 1;
-               
-//               cout << "stoi(tempString_variable[0]) = " << stoi(tempString_variable[0]) << endl;
-             
-               for (int i = 0; i < stoi(tempString_variable[0]); i++)
-               {
-                  output[counter - counter_preamble - 1][stoi(tempString_variable[counter1])][stoi(tempString_variable[counter1 + 1])] = stoi(tempString_variable[counter1 + 2]);
-                  counter1 += 3;
-               }
-            }// end if
-         
-         }// end if
-      }// end while
-      
-      f.close();
-   
-   }// end if
-    
-   return output;
+void checkMappingEntry(int input, int inputs, int weight) {
+   if (input < 0 || input >= inputs || weight < 0 || weight > 16)
+      throw invalid_argument("Mapping input index or weight is out of range");
 }
-//==============================================================================================================================================
+}
 
+vector<vector<int>> TowerSums::vhArchInputToArray_CE_E(const string& path, int outputs, int inputs) {
+   if (inputs < 0 || outputs < 0) throw invalid_argument("Negative mapping dimension");
+   vector<vector<int>> result(outputs, vector<int>(inputs));
+   const auto rows = mappingRows(path, outputs, 2);
+   for (int tower = 0; tower < outputs; ++tower)
+      for (size_t i = 0; i < rows[tower].size(); i += 2) {
+         const int channel = rows[tower][i], weight = rows[tower][i + 1];
+         checkMappingEntry(channel, inputs, weight);
+         if (result[tower][channel]) throw invalid_argument("Duplicate CE-E mapping input");
+         result[tower][channel] = weight;
+      }
+   return result;
+}
 
+vector<vector<vector<int>>> TowerSums::vhArchInputToArray_CE_H(const string& path, int outputs,
+                                                              int inputs, const string& mode) {
+   const int words = mode == "STC4" ? 12 : mode == "STC16" ? 3 : mode == "oneSize" ? 6 : 0;
+   if (!words || inputs < 0 || outputs < 0) throw invalid_argument("Invalid CE-H mapping mode or dimension");
+   vector<vector<vector<int>>> result(outputs, vector<vector<int>>(inputs, vector<int>(words)));
+   const auto rows = mappingRows(path, outputs, 3);
+   for (int tower = 0; tower < outputs; ++tower)
+      for (size_t i = 0; i < rows[tower].size(); i += 3) {
+         const int channel = rows[tower][i], word = rows[tower][i + 1], weight = rows[tower][i + 2];
+         checkMappingEntry(channel, inputs, weight);
+         if (word < 0 || word >= words || result[tower][channel][word])
+            throw invalid_argument("Invalid or duplicate CE-H mapping word");
+         result[tower][channel][word] = weight;
+      }
+   return result;
+}
 
-//===============================================================================
 vector<uint64_t> TowerSums::readInputEnergies_CE_E( const string& inputFileName )
 {
    
@@ -316,7 +217,7 @@ vector<vector<uint64_t>> TowerSums::readInputEnergies_CE_H( const string& inputF
 vector<uint64_t> TowerSums::unpackInteger3m(const vector<uint64_t>& inputData)
 {
    
-   return utilities->unpack5e3mToInt(inputData);
+   return utilities.unpack5e3mToInt(inputData);
    
 }
 //===========================================================================
@@ -327,7 +228,7 @@ vector<uint64_t> TowerSums::unpackInteger3m(const vector<uint64_t>& inputData)
 vector<vector<uint64_t>> TowerSums::unpackInteger4m(const vector<vector<uint64_t>>& inputData)
 {
    
-   return utilities->unpack5e4mToInt(inputData);
+   return utilities.unpack5e4mToInt(inputData);
    
 }
 //===========================================================================================
@@ -338,7 +239,7 @@ vector<vector<uint64_t>> TowerSums::unpackInteger4m(const vector<vector<uint64_t
 vector<uint64_t> TowerSums::addVectors(const vector<uint64_t>& a, const vector<uint64_t>& b)
 {
    
-   return utilities->addVectors(a, b);
+   return utilities.addVectors(a, b);
    
 }
 //===========================================================================================
@@ -951,7 +852,7 @@ vector<uint64_t> TowerSums::trimming(const vector<uint64_t>& inputData, int targ
 //============================================================================
 vector<uint64_t> TowerSums::packInteger4e4m(const vector<uint64_t>& inputData)
 {
-   return utilities->pack4e4mFromInt(inputData);
+   return utilities.pack4e4mFromInt(inputData);
 }
 
 vector<uint64_t> TowerSums::trimmingWithRounding(const vector<uint64_t>& inputData,

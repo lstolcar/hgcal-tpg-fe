@@ -42,3 +42,9 @@ mapping
 condor/tmpLog_*
 condor/*.tar.gz
 data_v11_rx_MsCounter
+
+# Small C++ EMP test fixtures.
+!/tests/data/
+!/tests/data/tower_emp/
+!/tests/data/tower_emp/*.txt
+!/tests/data/tower_emp/*.vh

@@ -1,107 +1,231 @@
-// Compare towerSums_v3.py using the same packed unpacker inputs and v2 mappings.
-// ROOT is read by the Python unpackers; this program processes their text output.
+// EMPv2 -> PRR ECON payloads -> firmware tower sums -> energy accounting.
 #include "TowerSums.h"
+#include "TowerEmpReader.h"
+#include <cmath>
 #include <limits>
 
 namespace fs = std::filesystem;
-
 namespace {
-void requireFile(const fs::path& path) {
-   if (!fs::is_regular_file(path))
-      throw std::runtime_error("Missing input file: " + path.string());
+struct Options {
+  std::string input = "input/stage1-PRR/EMPSample/rx_summary_60.txt";
+  std::string mapE = "input/stage1-PRR/Verilog/CE_E_dummy_20x30_241217.vh";
+  std::string mapH = "input/stage1-PRR/Verilog/CE_H_dummy_20x30_241217.vh";
+  std::string output = "output/TowerSumsEMP";
+  tower::Config config;
+  std::size_t first = 0, maximum = std::numeric_limits<std::size_t>::max();
+  bool trace = false, streamOrder = true;
+};
+void usage() {
+  std::cout << "Usage: ./EmulTowerPRRTest.exe [options]\n"
+    "  --input FILE             PRR EMPv2 input (default: rx_summary_60.txt)\n"
+    "  --map-e FILE --map-h FILE CE-E / CE-H Verilog mappings\n"
+    "  --output DIRECTORY       Results (default: output/TowerSumsEMP)\n"
+    "  --first-bx N --max-bx N   Select packets by index (default: all)\n"
+    "  --input-ignore-e N       Ignored high input bits, E (default: 9)\n"
+    "  --input-ignore-h N       Ignored high input bits, H (default: 9)\n"
+    "  --input-kept-bits N      Input-window output width (default: 14)\n"
+    "  --sum-width-e N          E accumulator width (default: 21)\n"
+    "  --sum-width-h N          H accumulator width (default: 23)\n"
+    "  --sum-ignore-e N         Ignored high sum bits, E (default: 2)\n"
+    "  --sum-ignore-h N         Ignored high sum bits, H (default: 4)\n"
+    "  --sum-kept-bits N        Final integer width, <=19 (default: 19)\n"
+    "  --stc-order streams|sequential  STC4 slot ordering (default: streams)\n"
+    "  --trace                  Write per-input and per-tower diagnostics\n";
 }
-
-unsigned long long parseNumber(const char* argument) {
-   const std::string value(argument);
-   if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
-      throw std::invalid_argument("Expected a nonnegative integer: " + value);
-   return std::stoull(value);
+std::size_t number(const std::string& value) {
+  if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+    throw std::invalid_argument("Expected a nonnegative integer: " + value);
+  const auto n = std::stoull(value);
+  if (n > std::numeric_limits<std::size_t>::max()) throw std::invalid_argument("Integer is too large");
+  return static_cast<std::size_t>(n);
 }
-
-int parseBits(const char* argument) {
-   const auto value = parseNumber(argument);
-   if (value > 63)
-      throw std::invalid_argument("Bit parameters cannot exceed 63");
-   return static_cast<int>(value);
+Options parse(int argc, char** argv) {
+  Options o;
+  for (int i = 1; i < argc; ++i) {
+    const std::string key = argv[i];
+    if (key == "--trace") { o.trace = true; continue; }
+    if (i + 1 == argc) throw std::invalid_argument("Missing value for " + key);
+    const std::string value = argv[++i];
+    if (key == "--input") o.input = value;
+    else if (key == "--map-e") o.mapE = value;
+    else if (key == "--map-h") o.mapH = value;
+    else if (key == "--output") o.output = value;
+    else if (key == "--first-bx") o.first = number(value);
+    else if (key == "--max-bx") o.maximum = number(value);
+    else if (key == "--stc-order") {
+      if (value != "streams" && value != "sequential")
+        throw std::invalid_argument("--stc-order must be streams or sequential");
+      o.streamOrder = value == "streams";
+    } else {
+      const auto n = number(value);
+      if (n > 63) throw std::invalid_argument("Bit parameters cannot exceed 63");
+      const auto bits = static_cast<unsigned>(n);
+      if (key == "--input-ignore-e") o.config.inputE.ignoredHighBits = bits;
+      else if (key == "--input-ignore-h") o.config.inputH.ignoredHighBits = bits;
+      else if (key == "--input-kept-bits") o.config.inputE.outputBits = o.config.inputH.outputBits = bits;
+      else if (key == "--sum-width-e") o.config.sumE.inputBits = bits;
+      else if (key == "--sum-width-h") o.config.sumH.inputBits = bits;
+      else if (key == "--sum-ignore-e") o.config.sumE.ignoredHighBits = bits;
+      else if (key == "--sum-ignore-h") o.config.sumH.ignoredHighBits = bits;
+      else if (key == "--sum-kept-bits") o.config.sumE.outputBits = o.config.sumH.outputBits = bits;
+      else throw std::invalid_argument("Unknown option: " + key);
+    }
+  }
+  o.config.validate();
+  if (!o.maximum) throw std::invalid_argument("--max-bx must be positive");
+  return o;
 }
-
-void writeValues(const fs::path& path, const std::vector<uint64_t>& values, bool binary) {
-   std::ofstream file(path);
-   if (!file)
-      throw std::runtime_error("Cannot write output: " + path.string());
-   for (size_t i = 0; i < values.size(); ++i) {
-      if (values[i] >= 0x100)
-         throw std::overflow_error("Packed pTT exceeds 8 bits");
-      if (binary)
-         file << std::bitset<8>(values[i]);
-      else
-         file << std::hex << std::setw(2) << std::setfill('0') << values[i];
-      if (i + 1 != values.size()) file << '\n';
-   }
-   if (!file)
-      throw std::runtime_error("Failed writing output: " + path.string());
+std::ofstream open(const fs::path& path) {
+  std::ofstream out(path);
+  if (!out) throw std::runtime_error("Cannot write " + path.string());
+  out << std::setprecision(18);
+  return out;
+}
+void relative(std::ostream& out, long double actual, long double reference) {
+  if (reference != 0) out << 100 * (actual - reference) / reference;
+}
+void packedHeader(std::ostream& out, std::size_t count) {
+  out << "packet,bx,first_frame";
+  for (std::size_t i = 0; i < count; ++i) out << ",ptt_" << i;
+  out << '\n';
+}
+void record(std::ostream& energy, std::ostream& packed,
+            std::ostream* inputTrace, std::ostream* towerTrace,
+            const tower::EmpInputs& event, char region, const tower::Result& result) {
+  const auto& s = result.summary;
+  energy << event.packetIndex << ',' << event.bx << ',' << event.firstFrame << ',' << region << ','
+    << s.validInputs << ',' << s.inputEnergy << ',' << s.input27Energy << ','
+    << s.mappedInputEnergy << ',' << s.mapped27Energy << ',' << s.afterInputWindowEnergy << ','
+    << s.afterSumWindowEnergy << ',' << s.outputEnergy << ',' << s.outputEnergy - s.inputEnergy << ',';
+  relative(energy, s.outputEnergy, s.inputEnergy);
+  energy << ',' << s.outputEnergy - s.mappedInputEnergy << ',';
+  relative(energy, s.outputEnergy, s.mappedInputEnergy);
+  energy << ',' << s.saturated27 << ',' << s.saturatedInputHigh << ',' << s.saturatedInputRounding
+    << ',' << s.saturatedSumHigh << ',' << s.saturatedSumRounding << ',' << s.unmappedInputs
+    << ',' << s.nonconservingInputs << ',' << result.outputScale << '\n';
+  packed << event.packetIndex << ',' << event.bx << ',' << event.firstFrame;
+  for (const auto& t : result.towers)
+    packed << ',' << std::hex << std::setw(2) << std::setfill('0') << t.packed << std::dec;
+  packed << '\n';
+  if (inputTrace) for (std::size_t i = 0; i < result.inputs.size(); ++i) {
+    const auto& x = result.inputs[i];
+    *inputTrace << event.packetIndex << ',' << event.bx << ',' << region << ','
+      << i / result.words << ',' << i % result.words << ',' << x.valid << ',' << x.packed << ','
+      << x.decoded << ',' << x.clipped27 << ',' << x.trimmed << ',' << x.totalWeight << ','
+      << x.saturated27 << ',' << x.inputReduction.highSaturation << ','
+      << x.inputReduction.roundingSaturation << '\n';
+  }
+  if (towerTrace) for (std::size_t i = 0; i < result.towers.size(); ++i) {
+    const auto& t = result.towers[i];
+    *towerTrace << event.packetIndex << ',' << event.bx << ',' << region << ',' << i << ','
+      << t.idealEnergy << ',' << t.clipped27Energy << ',' << t.trimmedEnergy << ','
+      << t.weightedSum << ',' << t.sumReduction.value << ',' << t.packed << ','
+      << t.reconstructed << ',' << t.reconstructed * result.outputScale << ','
+      << t.sumReduction.highSaturation << ',' << t.sumReduction.roundingSaturation << '\n';
+  }
+}
+struct Totals {
+  long double input = 0, mapped = 0, output = 0;
+  std::size_t clipped27 = 0, clippedInput = 0, clippedSum = 0;
+  void add(const tower::Summary& s) {
+    input += s.inputEnergy; mapped += s.mappedInputEnergy; output += s.outputEnergy;
+    clipped27 += s.saturated27;
+    clippedInput += s.saturatedInputHigh + s.saturatedInputRounding;
+    clippedSum += s.saturatedSumHigh + s.saturatedSumRounding;
+  }
+  void print(char region) const {
+    std::cout << "CE-" << region << ": input=" << input << ", mapped=" << mapped
+      << ", reconstructed=" << output << ", error vs mapped (%)=";
+    if (mapped) relative(std::cout, output, mapped); else std::cout << "undefined (zero reference)";
+    std::cout << "; saturated 27/input/sum=" << clipped27 << '/' << clippedInput << '/' << clippedSum << '\n';
+  }
+};
+void metadata(const fs::path& path, const Options& o, const tower::EmpReader& reader, std::size_t count) {
+  auto out = open(path);
+  out << "{\n  \"input\": " << std::quoted(o.input) << ",\n  \"map_e\": " << std::quoted(o.mapE)
+      << ",\n  \"map_h\": " << std::quoted(o.mapH) << ",\n  \"packets\": " << count
+      << ",\n  \"first_packet\": " << o.first << ",\n  \"link_pairs\": " << reader.pairs()
+      << ",\n  \"stc_order\": \"" << (o.streamOrder ? "streams" : "sequential") << "\",\n"
+      << "  \"trace\": " << (o.trace ? "true" : "false") << ",\n"
+      << "  \"energy_unit\": \"decoded input integer units; not calibrated GeV\",\n"
+      << "  \"decoder\": \"Utilities.cpp midpoint 5E3M/5E4M\",\n"
+      << "  \"completed\": true,\n  \"windows\": {\n";
+  const tower::BitWindow windows[]{o.config.inputE, o.config.inputH, o.config.sumE, o.config.sumH};
+  const char* names[]{"input_e", "input_h", "sum_e", "sum_h"};
+  for (unsigned i = 0; i < 4; ++i)
+    out << "    \"" << names[i] << "\": {\"input_bits\": " << windows[i].inputBits
+      << ", \"output_bits\": " << windows[i].outputBits << ", \"ignored_high_bits\": "
+      << windows[i].ignoredHighBits << ", \"discarded_low_bits\": " << windows[i].shift()
+      << "}" << (i < 3 ? "," : "") << '\n';
+  out << "  }\n}\n";
+  out.flush();
+  if (!out) throw std::runtime_error("Failed writing run metadata");
 }
 }
 
 int main(int argc, char** argv) {
-   if (argc == 2 && std::string(argv[1]) == "--help") {
-      std::cout << "Usage: " << argv[0]
-                << " UNPACKER_DIR MAP_DIR OUTPUT_DIR EVENT [MSB_CEE MSB_CEH TARGET_BITS]\n"
-                << "Defaults: MSB_CEE=20 MSB_CEH=20 TARGET_BITS=18\n";
-      return 0;
-   }
-   if (argc != 5 && argc != 8) {
-      std::cerr << "Usage: " << argv[0]
-                << " UNPACKER_DIR MAP_DIR OUTPUT_DIR EVENT [MSB_CEE MSB_CEH TARGET_BITS]\n";
-      return 2;
-   }
-   try {
-      const fs::path inputs = argv[1], maps = argv[2], output = argv[3];
-      const auto event = parseNumber(argv[4]);
-      const int msbE = argc == 8 ? parseBits(argv[5]) : 20;
-      const int msbH = argc == 8 ? parseBits(argv[6]) : 20;
-      const int bits = argc == 8 ? parseBits(argv[7]) : 18;
-      if (bits < 5 || bits > 19 || msbE < bits || msbH < bits - 4)
-         throw std::invalid_argument("Require 5 <= TARGET_BITS <= 19, MSB_CEE >= TARGET_BITS, MSB_CEH >= TARGET_BITS-4");
-      fs::create_directories(output);
-      TowerSums ts;
-      size_t countE = 0, countH = 0;
-      for (int board = 0; board < 14; ++board) {
-         const std::string number = std::to_string(board);
-         const auto eMap = maps / ("CE_E_" + number + "_v2.vh");
-         const auto hMap = maps / ("CE_H_" + number + "_v2.vh");
-         const auto eDimensions = ts.getParametersFromVhFile(eMap.string());
-         const auto hDimensions = ts.getParametersFromVhFile(hMap.string());
-         auto eArchitecture = ts.vhArchInputToArray_CE_E(eMap.string(), eDimensions.second, eDimensions.first);
-         auto hArchitecture = ts.vhArchInputToArray_CE_H(hMap.string(), hDimensions.second, hDimensions.first, "oneSize");
-         for (int sector = 0; sector < 3; ++sector) {
-            const std::string name = "Sector_" + std::to_string(sector) + "_Board_" + number;
-            std::vector<uint64_t> eInputs;
-            if (eDimensions.first > 0) {
-               const auto path = inputs / "CEE" / (name + ".txt");
-               requireFile(path);
-               eInputs = ts.readInputEnergies_CE_E(path.string());
-            }
-            std::vector<std::vector<uint64_t>> hInputs(6);
-            if (hDimensions.first > 0) {
-               const auto path = inputs / "CEH" / (name + ".txt");
-               requireFile(path);
-               // As in Python: missing input rows remain zero-filled.
-               hInputs = ts.readInputEnergies_CE_H(path.string(), hDimensions.first);
-            }
-            const auto eValues = ts.emulateCE_E(eInputs, eArchitecture, msbE, bits);
-            const auto hValues = ts.emulateCE_H(hInputs, hArchitecture, msbH, bits);
-            writeValues(output / ("TowerSums_" + name + "_CE_E_Event_" + std::to_string(event) + ".txt"), eValues, false);
-            writeValues(output / ("TowerSums_" + name + "_CE_H_Event_" + std::to_string(event) + ".txt"), hValues, true);
-            countE += eValues.size();
-            countH += hValues.size();
-         }
-      }
-      std::cout << "Event " << event << "; MSB_CEE=" << msbE << "; MSB_CEH=" << msbH << "; targetBits=" << bits << '\n'
-                << "CE-E: " << countE << " pTTs; CE-H: " << countH << " pTTs\n";
-      return 0;
-   } catch (const std::exception& error) {
-      std::cerr << "Tower emulation failed: " << error.what() << '\n';
-      return 1;
-   }
+  if (argc == 2 && std::string(argv[1]) == "--help") { usage(); return 0; }
+  try {
+    const auto options = parse(argc, argv);
+    tower::EmpReader reader(options.input, options.streamOrder);
+    TowerSums sums;
+    const auto eDimensions = sums.getParametersFromVhFile(options.mapE);
+    const auto hDimensions = sums.getParametersFromVhFile(options.mapH);
+    if (eDimensions.first != static_cast<int>(reader.pairs() * 2) ||
+        hDimensions.first != static_cast<int>(reader.pairs() * 6))
+      throw std::invalid_argument("PRR mapping dimensions must be 2 E inputs and 6 H slots per link pair");
+    const auto eMap = sums.vhArchInputToArray_CE_E(options.mapE, eDimensions.second, eDimensions.first);
+    const auto hMap = sums.vhArchInputToArray_CE_H(options.mapH, hDimensions.second, hDimensions.first, "oneSize");
+    if (options.first >= reader.packets()) throw std::invalid_argument("--first-bx is outside the EMP file");
+    const auto count = std::min(options.maximum, reader.packets() - options.first);
+    const fs::path output = options.output;
+    fs::create_directories(output);
+    // Remove stale success metadata before a run which might fail part-way.
+    fs::remove(output / "run.json");
+    if (!options.trace) {
+      fs::remove(output / "input_trace.csv");
+      fs::remove(output / "tower_trace.csv");
+    }
+    auto energy = open(output / "energy.csv");
+    energy << "packet,bx,first_frame,region,valid_inputs,input_energy,input_after_27_energy,"
+      "mapped_input_energy,mapped_after_27_energy,after_input_window_energy,after_sum_window_energy,"
+      "output_energy,delta_from_input,relative_to_input_percent,delta_from_mapped,relative_to_mapped_percent,"
+      "saturated_27,saturated_input_high,saturated_input_rounding,saturated_sum_high,saturated_sum_rounding,"
+      "unmapped_inputs,nonconserving_inputs,output_scale\n";
+    auto packedE = open(output / "ptt_E.csv"), packedH = open(output / "ptt_H.csv");
+    packedHeader(packedE, eMap.size()); packedHeader(packedH, hMap.size());
+    std::ofstream inputTrace, towerTrace;
+    if (options.trace) {
+      inputTrace = open(output / "input_trace.csv"); towerTrace = open(output / "tower_trace.csv");
+      inputTrace << "packet,bx,region,input_channel,word,valid,packed,decoded,clipped_27,trimmed,total_weight,"
+        "saturated_27,saturated_input_high,saturated_input_rounding\n";
+      towerTrace << "packet,bx,region,tower,ideal_energy,after_27_energy,after_input_window_energy,weighted_sum,"
+        "reduced_sum,packed_4e4m,reconstructed_integer,output_energy,saturated_sum_high,saturated_sum_rounding\n";
+    }
+    Totals totalsE, totalsH;
+    for (std::size_t i = options.first; i < options.first + count; ++i) {
+      const auto event = reader.packet(i);
+      const auto e = sums.emulateFirmwareCE_E(event.moduleSums, eMap, options.config);
+      const auto h = sums.emulateFirmwareCE_H(event.stcs, hMap, options.config, event.validStcs);
+      record(energy, packedE, options.trace ? &inputTrace : nullptr,
+             options.trace ? &towerTrace : nullptr, event, 'E', e);
+      record(energy, packedH, options.trace ? &inputTrace : nullptr,
+             options.trace ? &towerTrace : nullptr, event, 'H', h);
+      totalsE.add(e.summary); totalsH.add(h.summary);
+    }
+    energy.flush(); packedE.flush(); packedH.flush();
+    if (options.trace) { inputTrace.flush(); towerTrace.flush(); }
+    if (!energy || !packedE || !packedH || (options.trace && (!inputTrace || !towerTrace)))
+      throw std::runtime_error("Failed writing output; check available disk quota");
+    metadata(output / "run.json", options, reader, count);
+    std::cout << std::setprecision(12) << "Processed " << count << " EMP packets; " << reader.pairs()
+      << " link pairs; " << eMap.size() << " E and " << hMap.size() << " H towers per packet\n";
+    totalsE.print('E'); totalsH.print('H');
+    std::cout << "Results: " << output << '\n';
+    return 0;
+  } catch (const std::invalid_argument& error) {
+    std::cerr << "Configuration error: " << error.what() << '\n'; return 2;
+  } catch (const std::exception& error) {
+    std::cerr << "EMP tower emulation failed: " << error.what() << '\n'; return 1;
+  }
 }

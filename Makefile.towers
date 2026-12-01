@@ -1,8 +1,37 @@
 CXX ?= g++
 CXXFLAGS ?= -O2 -Wall -Wextra -Wpedantic
 
-.PHONY: all
+.PHONY: all check check-arithmetic check-emp check-cli
 all: EmulTowerPRRTest.exe
 
-EmulTowerPRRTest.exe: stage1-PRR/EmulTowerPRRTest.cpp TPGStage1Emulation/TowerSums.cpp TPGStage1Emulation/TowerSums.h TPGStage1Emulation/Utilities.cpp TPGStage1Emulation/Utilities.h
-	$(CXX) $(CXXFLAGS) -std=c++17 -ITPGStage1Emulation stage1-PRR/EmulTowerPRRTest.cpp TPGStage1Emulation/TowerSums.cpp TPGStage1Emulation/Utilities.cpp -o $@
+CORE = TPGStage1Emulation/TowerSums.cpp TPGStage1Emulation/Utilities.cpp TPGStage1Emulation/TowerSumsFirmware.cpp
+CORE_HEADERS = TPGStage1Emulation/TowerSums.h TPGStage1Emulation/Utilities.h TPGStage1Emulation/TowerSumsFirmware.h
+DEMO_DIR = EMPTools/CMSSWCode/L1Trigger/DemonstratorTools
+DEMO = $(addprefix $(DEMO_DIR)/src/,utilities.cc Frame.cc FileFormat.cc BoardData.cc)
+EMP = TPGStage1Emulation/TowerEmpReader.cpp
+EMP_HEADERS = TPGStage1Emulation/TowerEmpReader.h
+INCLUDES = -ITPGStage1Emulation -isystem EMPTools/CMSSWCode -isystem EMPTools/HLS_arbitrary_Precision_Types/include
+
+EmulTowerPRRTest.exe: stage1-PRR/EmulTowerPRRTest.cpp $(CORE) $(CORE_HEADERS) $(EMP) $(EMP_HEADERS) $(DEMO)
+	$(CXX) $(CXXFLAGS) -std=c++17 $(INCLUDES) stage1-PRR/EmulTowerPRRTest.cpp $(CORE) $(EMP) $(DEMO) $(LDLIBS) -o $@
+
+test_tower_arithmetic.exe: tests/test_tower_arithmetic.cpp $(CORE) $(CORE_HEADERS)
+	$(CXX) $(CXXFLAGS) -std=c++17 -ITPGStage1Emulation $< $(CORE) -o $@
+
+test_tower_firmware.exe: tests/test_tower_firmware.cpp $(CORE) $(CORE_HEADERS)
+	$(CXX) $(CXXFLAGS) -std=c++17 -ITPGStage1Emulation $< $(CORE) -o $@
+
+test_tower_emp.exe: tests/test_tower_emp.cpp $(CORE) $(CORE_HEADERS) $(EMP) $(EMP_HEADERS) $(DEMO)
+	$(CXX) $(CXXFLAGS) -std=c++17 $(INCLUDES) $< $(CORE) $(EMP) $(DEMO) $(LDLIBS) -o $@
+
+check-arithmetic: test_tower_arithmetic.exe test_tower_firmware.exe
+	./test_tower_arithmetic.exe
+	./test_tower_firmware.exe
+
+check-emp: test_tower_emp.exe
+	./test_tower_emp.exe
+
+check-cli: EmulTowerPRRTest.exe
+	bash tests/test_tower_cli.sh
+
+check: check-arithmetic check-emp check-cli

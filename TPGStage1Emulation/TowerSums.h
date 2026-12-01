@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "Utilities.h"
+#include "TowerSumsFirmware.h"
 
 using namespace std;
 
@@ -45,11 +46,22 @@ public:
    vector<uint64_t> emulateCE_H(const vector<vector<uint64_t>>&,
                               const vector<vector<vector<int>>>&, int msb, int targetBits);
 
+   // New firmware prescription; the methods above retain Python-v3 semantics.
+   tower::Result emulateFirmwareCE_E(const vector<uint64_t>& packed, const tower::EMap& mapping,
+                                    const tower::Config& config = {}) {
+      return tower::emulateE(packed, mapping, config);
+   }
+   tower::Result emulateFirmwareCE_H(const vector<vector<uint64_t>>& packed, const tower::HMap& mapping,
+                                    const tower::Config& config = {},
+                                    const vector<vector<bool>>& valid = {}) {
+      return tower::emulateH(packed, mapping, config, valid);
+   }
+
    vector<string> generateInputShifts(int, int);
    vector<uint64_t> addVectors(const vector<uint64_t>&, const vector<uint64_t>&);
    void writeToFile(const vector<uint64_t>&, int, int, const string&);
 
 private:
-   Utilities* utilities;
+   Utilities utilities;
 };
 #endif
