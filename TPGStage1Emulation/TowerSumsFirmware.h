@@ -26,14 +26,22 @@ struct Reduced {
 // is silently masked away. outputBits <= 63 leaves room for the carry bit.
 Reduced reduceBits(uint64_t value, const BitWindow& window);
 uint64_t unpack4E4M(uint64_t code);
+// X contains the upper TB bits of the TB+4-bit trimmed value, with four
+// leading zero bits. The table computes k*X; do not divide the product again.
+uint64_t sixteenthsFromX(uint64_t x, unsigned k);
+
+enum class InputOverflow27 { Reject, Saturate };
 
 struct Config {
-  BitWindow inputE{27, 14, 9};
-  BitWindow inputH{27, 14, 9};
+  static constexpr unsigned fractionBits = 4;
+  // outputBits is the actual retained width TB+4, not TB itself.
+  BitWindow inputE{27, 18, 9};
+  BitWindow inputH{27, 18, 9};
   BitWindow sumE{21, 19, 2};
   BitWindow sumH{23, 19, 4};
   std::size_t maxContributionsE{6};
   std::size_t maxContributionsH{25};
+  InputOverflow27 overflow27{InputOverflow27::Reject};
   void validate() const;
 };
 
@@ -42,6 +50,7 @@ struct InputTrace {
   uint64_t decoded{0};
   uint64_t clipped27{0};
   uint64_t trimmed{0};
+  uint64_t fractionBaseX{0};
   uint64_t totalWeight{0};
   bool valid{true};
   bool saturated27{false};
@@ -52,6 +61,7 @@ struct TowerTrace {
   long double idealEnergy{0};
   long double clipped27Energy{0};
   long double trimmedEnergy{0};
+  long double fractionEnergy{0};
   uint64_t weightedSum{0};
   Reduced sumReduction{0, false, false};
   uint64_t packed{0};
@@ -72,8 +82,10 @@ struct Summary {
   long double mappedInputEnergy{0};
   long double mapped27Energy{0};
   long double afterInputWindowEnergy{0};
+  long double afterFractionsEnergy{0};
   long double afterSumWindowEnergy{0};
   long double outputEnergy{0};
+  uint64_t maximumDecoded{0};
 };
 
 struct Result {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the EMP C++ changes, backing up replaced files and preserving local Makefile settings."""
+"""Install early-trimming TB+4 / sixteenths changes with backups and preserved local Makefile settings."""
 import argparse
 import json
 from pathlib import Path
@@ -26,6 +26,7 @@ FILES = [
     "tests/data/tower_emp/CE_H_test.vh",
     "tests/data/tower_emp/low_energy_emp.txt",
     "tests/data/tower_emp/saturation_emp.txt",
+    "tests/data/tower_emp/bounded_saturation_emp.txt",
     "tests/data/tower_emp/zero_emp.txt",
     "tools/apply_tower_emp_changes.py",
 ]
@@ -86,7 +87,7 @@ def main():
         print("\n".join(FILES))
         print("Would update only the EMP target in Makefile and append narrow .gitignore exceptions.")
         return
-    backup = Path(tempfile.mkdtemp(prefix="hgcal_tower_emp_backup_", dir=str(Path.home())))
+    backup = Path(tempfile.mkdtemp(prefix="hgcal_tower_early_backup_", dir=str(Path.home())))
     replaced = []
     for relative in FILES + ["Makefile", ".gitignore"]:
         original = repository / relative
@@ -107,7 +108,7 @@ def main():
     (repository / ".gitignore").write_text(ignore)
     print("Original files saved to:", backup)
     print("Installed files:", len(FILES))
-    print("Updated the EMP build target; other Makefile settings, including BOOST, were preserved.")
+    print("Installed early trimming TB+4, X=T>>4 and shift-based fractions; local Makefile settings were preserved.")
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
 // EMPv2 -> PRR ECON payloads -> firmware tower sums -> energy accounting.
 #include "TowerSums.h"
 #include "TowerEmpReader.h"
+#include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace fs = std::filesystem;
 namespace {
@@ -21,14 +23,20 @@ void usage() {
     "  --map-e FILE --map-h FILE CE-E / CE-H Verilog mappings\n"
     "  --output DIRECTORY       Results (default: output/TowerSumsEMP)\n"
     "  --first-bx N --max-bx N   Select packets by index (default: all)\n"
-    "  --input-ignore-e N       Ignored high input bits, E (default: 9)\n"
-    "  --input-ignore-h N       Ignored high input bits, H (default: 9)\n"
-    "  --input-kept-bits N      Input-window output width (default: 14)\n"
+    "  --trim-bits N            TB; early trimming retains TB+4 bits (default: 14)\n"
+    "  --input-msb-e N          Highest retained E bit, zero-based (default: 17)\n"
+    "  --input-msb-h N          Highest retained H bit, zero-based (default: 17)\n"
+    "  --input-overflow POLICY  reject (default), or saturate for explicit studies\n"
+    "  --input-ignore-e N       Alternative to input-msb-e (default: 9)\n"
+    "  --input-ignore-h N       Alternative to input-msb-h (default: 9)\n"
+    "  --input-kept-bits N      Actual retained TB+4 width (default: 18)\n"
     "  --sum-width-e N          E accumulator width (default: 21)\n"
     "  --sum-width-h N          H accumulator width (default: 23)\n"
+    "  --sum-msb-e N            Highest retained E sum bit (default: 18)\n"
+    "  --sum-msb-h N            Highest retained H sum bit (default: 18)\n"
     "  --sum-ignore-e N         Ignored high sum bits, E (default: 2)\n"
     "  --sum-ignore-h N         Ignored high sum bits, H (default: 4)\n"
-    "  --sum-kept-bits N        Final integer width, <=19 (default: 19)\n"
+    "  --sum-kept-bits N        Final integer width; must be exactly 19\n"
     "  --stc-order streams|sequential  STC4 slot ordering (default: streams)\n"
     "  --trace                  Write per-input and per-tower diagnostics\n";
 }
@@ -41,6 +49,8 @@ std::size_t number(const std::string& value) {
 }
 Options parse(int argc, char** argv) {
   Options o;
+  std::array<std::optional<unsigned>, 4> requestedMsb;
+  std::array<bool, 4> requestedIgnore{};
   for (int i = 1; i < argc; ++i) {
     const std::string key = argv[i];
     if (key == "--trace") { o.trace = true; continue; }
@@ -52,6 +62,12 @@ Options parse(int argc, char** argv) {
     else if (key == "--output") o.output = value;
     else if (key == "--first-bx") o.first = number(value);
     else if (key == "--max-bx") o.maximum = number(value);
+    else if (key == "--input-overflow") {
+      if (value != "reject" && value != "saturate")
+        throw std::invalid_argument("--input-overflow must be reject or saturate");
+      o.config.overflow27 = value == "reject" ? tower::InputOverflow27::Reject
+                                            : tower::InputOverflow27::Saturate;
+    }
     else if (key == "--stc-order") {
       if (value != "streams" && value != "sequential")
         throw std::invalid_argument("--stc-order must be streams or sequential");
@@ -60,16 +76,40 @@ Options parse(int argc, char** argv) {
       const auto n = number(value);
       if (n > 63) throw std::invalid_argument("Bit parameters cannot exceed 63");
       const auto bits = static_cast<unsigned>(n);
-      if (key == "--input-ignore-e") o.config.inputE.ignoredHighBits = bits;
-      else if (key == "--input-ignore-h") o.config.inputH.ignoredHighBits = bits;
+      if (key == "--trim-bits") {
+        if (bits < 1 || bits > 23) throw std::invalid_argument("TB must be in 1..23");
+        o.config.inputE.outputBits = o.config.inputH.outputBits = bits + tower::Config::fractionBits;
+      }
+      else if (key == "--input-msb-e") requestedMsb[0] = bits;
+      else if (key == "--input-msb-h") requestedMsb[1] = bits;
+      else if (key == "--sum-msb-e") requestedMsb[2] = bits;
+      else if (key == "--sum-msb-h") requestedMsb[3] = bits;
+      else if (key == "--input-ignore-e") {
+        o.config.inputE.ignoredHighBits = bits; requestedIgnore[0] = true;
+      }
+      else if (key == "--input-ignore-h") {
+        o.config.inputH.ignoredHighBits = bits; requestedIgnore[1] = true;
+      }
       else if (key == "--input-kept-bits") o.config.inputE.outputBits = o.config.inputH.outputBits = bits;
       else if (key == "--sum-width-e") o.config.sumE.inputBits = bits;
       else if (key == "--sum-width-h") o.config.sumH.inputBits = bits;
-      else if (key == "--sum-ignore-e") o.config.sumE.ignoredHighBits = bits;
-      else if (key == "--sum-ignore-h") o.config.sumH.ignoredHighBits = bits;
+      else if (key == "--sum-ignore-e") {
+        o.config.sumE.ignoredHighBits = bits; requestedIgnore[2] = true;
+      }
+      else if (key == "--sum-ignore-h") {
+        o.config.sumH.ignoredHighBits = bits; requestedIgnore[3] = true;
+      }
       else if (key == "--sum-kept-bits") o.config.sumE.outputBits = o.config.sumH.outputBits = bits;
       else throw std::invalid_argument("Unknown option: " + key);
     }
+  }
+  tower::BitWindow* windows[]{&o.config.inputE, &o.config.inputH, &o.config.sumE, &o.config.sumH};
+  for (unsigned i = 0; i < 4; ++i) if (requestedMsb[i]) {
+    if (requestedIgnore[i])
+      throw std::invalid_argument("Specify an MSB or ignored-high-bit count for a window, not both");
+    if (*requestedMsb[i] >= windows[i]->inputBits)
+      throw std::invalid_argument("MSB index must be smaller than the register width");
+    windows[i]->ignoredHighBits = windows[i]->inputBits - *requestedMsb[i] - 1;
   }
   o.config.validate();
   if (!o.maximum) throw std::invalid_argument("--max-bx must be positive");
@@ -102,7 +142,8 @@ void record(std::ostream& energy, std::ostream& packed,
   relative(energy, s.outputEnergy, s.mappedInputEnergy);
   energy << ',' << s.saturated27 << ',' << s.saturatedInputHigh << ',' << s.saturatedInputRounding
     << ',' << s.saturatedSumHigh << ',' << s.saturatedSumRounding << ',' << s.unmappedInputs
-    << ',' << s.nonconservingInputs << ',' << result.outputScale << '\n';
+    << ',' << s.nonconservingInputs << ',' << result.outputScale << ','
+    << s.afterFractionsEnergy << ',' << s.maximumDecoded << '\n';
   packed << event.packetIndex << ',' << event.bx << ',' << event.firstFrame;
   for (const auto& t : result.towers)
     packed << ',' << std::hex << std::setw(2) << std::setfill('0') << t.packed << std::dec;
@@ -113,7 +154,8 @@ void record(std::ostream& energy, std::ostream& packed,
       << i / result.words << ',' << i % result.words << ',' << x.valid << ',' << x.packed << ','
       << x.decoded << ',' << x.clipped27 << ',' << x.trimmed << ',' << x.totalWeight << ','
       << x.saturated27 << ',' << x.inputReduction.highSaturation << ','
-      << x.inputReduction.roundingSaturation << '\n';
+      << x.inputReduction.roundingSaturation << ',' << x.fractionBaseX << ','
+      << (x.trimmed & 15) << '\n';
   }
   if (towerTrace) for (std::size_t i = 0; i < result.towers.size(); ++i) {
     const auto& t = result.towers[i];
@@ -121,7 +163,8 @@ void record(std::ostream& energy, std::ostream& packed,
       << t.idealEnergy << ',' << t.clipped27Energy << ',' << t.trimmedEnergy << ','
       << t.weightedSum << ',' << t.sumReduction.value << ',' << t.packed << ','
       << t.reconstructed << ',' << t.reconstructed * result.outputScale << ','
-      << t.sumReduction.highSaturation << ',' << t.sumReduction.roundingSaturation << '\n';
+      << t.sumReduction.highSaturation << ',' << t.sumReduction.roundingSaturation << ','
+      << t.fractionEnergy << '\n';
   }
 }
 struct Totals {
@@ -149,14 +192,24 @@ void metadata(const fs::path& path, const Options& o, const tower::EmpReader& re
       << "  \"trace\": " << (o.trace ? "true" : "false") << ",\n"
       << "  \"energy_unit\": \"decoded input integer units; not calibrated GeV\",\n"
       << "  \"decoder\": \"Utilities.cpp midpoint 5E3M/5E4M\",\n"
+      << "  \"algorithm\": \"early_trim_tb_plus_4_then_x_times_k\",\n"
+      << "  \"fraction_rule\": \"X = T >> 4; contribution = k*X; no second /16\",\n"
+      << "  \"input_overflow\": \""
+      << (o.config.overflow27 == tower::InputOverflow27::Reject ? "reject" : "saturate") << "\",\n"
       << "  \"completed\": true,\n  \"windows\": {\n";
   const tower::BitWindow windows[]{o.config.inputE, o.config.inputH, o.config.sumE, o.config.sumH};
   const char* names[]{"input_e", "input_h", "sum_e", "sum_h"};
-  for (unsigned i = 0; i < 4; ++i)
+  for (unsigned i = 0; i < 4; ++i) {
     out << "    \"" << names[i] << "\": {\"input_bits\": " << windows[i].inputBits
       << ", \"output_bits\": " << windows[i].outputBits << ", \"ignored_high_bits\": "
-      << windows[i].ignoredHighBits << ", \"discarded_low_bits\": " << windows[i].shift()
-      << "}" << (i < 3 ? "," : "") << '\n';
+      << windows[i].ignoredHighBits << ", \"msb\": "
+      << windows[i].inputBits - windows[i].ignoredHighBits - 1
+      << ", \"discarded_low_bits\": " << windows[i].shift();
+    if (i < 2) out << ", \"target_bits_tb\": " << windows[i].outputBits - tower::Config::fractionBits
+      << ", \"extended_register_bits\": " << windows[i].outputBits + tower::Config::fractionBits
+      << ", \"leading_zero_bits\": 4, \"x_discarded_low_bits\": 4";
+    out << "}" << (i < 3 ? "," : "") << '\n';
+  }
   out << "  }\n}\n";
   out.flush();
   if (!out) throw std::runtime_error("Failed writing run metadata");
@@ -191,16 +244,17 @@ int main(int argc, char** argv) {
       "mapped_input_energy,mapped_after_27_energy,after_input_window_energy,after_sum_window_energy,"
       "output_energy,delta_from_input,relative_to_input_percent,delta_from_mapped,relative_to_mapped_percent,"
       "saturated_27,saturated_input_high,saturated_input_rounding,saturated_sum_high,saturated_sum_rounding,"
-      "unmapped_inputs,nonconserving_inputs,output_scale\n";
+      "unmapped_inputs,nonconserving_inputs,output_scale,after_fractions_energy,max_decoded_input\n";
     auto packedE = open(output / "ptt_E.csv"), packedH = open(output / "ptt_H.csv");
     packedHeader(packedE, eMap.size()); packedHeader(packedH, hMap.size());
     std::ofstream inputTrace, towerTrace;
     if (options.trace) {
       inputTrace = open(output / "input_trace.csv"); towerTrace = open(output / "tower_trace.csv");
       inputTrace << "packet,bx,region,input_channel,word,valid,packed,decoded,clipped_27,trimmed,total_weight,"
-        "saturated_27,saturated_input_high,saturated_input_rounding\n";
+        "saturated_27,saturated_input_high,saturated_input_rounding,fraction_base_x,fraction_discarded_low4\n";
       towerTrace << "packet,bx,region,tower,ideal_energy,after_27_energy,after_input_window_energy,weighted_sum,"
-        "reduced_sum,packed_4e4m,reconstructed_integer,output_energy,saturated_sum_high,saturated_sum_rounding\n";
+        "reduced_sum,packed_4e4m,reconstructed_integer,output_energy,saturated_sum_high,saturated_sum_rounding,"
+        "after_fractions_energy\n";
     }
     Totals totalsE, totalsH;
     for (std::size_t i = options.first; i < options.first + count; ++i) {

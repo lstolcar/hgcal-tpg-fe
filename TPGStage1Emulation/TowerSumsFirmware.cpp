@@ -20,11 +20,13 @@ uint64_t addProduct(uint64_t sum, uint64_t value, uint64_t weight) {
 Result process(const std::vector<uint64_t>& packed, const std::vector<uint64_t>& decoded,
                const EMap& mapping, const std::vector<bool>& valid,
                const BitWindow& inputWindow, const BitWindow& sumWindow,
-               std::size_t maxContributions) {
+               std::size_t maxContributions, InputOverflow27 overflow27, const char* region) {
   if (!valid.empty() && valid.size() != packed.size())
     throw std::invalid_argument("Input validity mask has the wrong size");
   Result result;
-  result.inputWindowScale = std::ldexp(1.0L, static_cast<int>(inputWindow.shift())) / 16;
+  // Dividing T by 16 to form X already implements the denominator of k/16.
+  // Restoring input-window units therefore needs 2^shift, with no second /16.
+  result.inputWindowScale = std::ldexp(1.0L, static_cast<int>(inputWindow.shift()));
   result.outputScale = std::ldexp(result.inputWindowScale, static_cast<int>(sumWindow.shift()));
   result.inputs.resize(packed.size());
   auto& summary = result.summary;
@@ -35,15 +37,24 @@ Result process(const std::vector<uint64_t>& packed, const std::vector<uint64_t>&
     if (!input.valid) continue;
     input.decoded = decoded[i];
     input.saturated27 = input.decoded >= (uint64_t{1} << 27);
+    if (input.saturated27 && overflow27 == InputOverflow27::Reject)
+      throw std::domain_error(std::string(region) + " decoded input " + std::to_string(i) +
+          " = " + std::to_string(input.decoded) + " exceeds the 27-bit maximum 134217727. "
+          "Prepare the input with an appropriate float-to-integer packing constant. "
+          "--input-overflow saturate is available only for explicit saturation studies.");
     input.clipped27 = std::min(input.decoded, mask(27));
     input.inputReduction = reduceBits(input.clipped27, inputWindow);
     input.trimmed = input.inputReduction.value;
+    // Zero extension to TB+8 bits changes no numeric value. Selecting its
+    // upper TB+4 bits drops T's four least significant bits, as PDF section 3.
+    input.fractionBaseX = input.trimmed >> Config::fractionBits;
     ++summary.validInputs;
     summary.saturated27 += input.saturated27;
     summary.saturatedInputHigh += input.inputReduction.highSaturation;
     summary.saturatedInputRounding += input.inputReduction.roundingSaturation;
     summary.inputEnergy += input.decoded;
     summary.input27Energy += input.clipped27;
+    summary.maximumDecoded = std::max(summary.maximumDecoded, input.decoded);
   }
   result.towers.reserve(mapping.size());
   std::vector<uint64_t> toPack;
@@ -53,7 +64,7 @@ Result process(const std::vector<uint64_t>& packed, const std::vector<uint64_t>&
       throw std::invalid_argument("Input count does not match the tower mapping");
     TowerTrace trace;
     std::size_t contributions = 0;
-    uint64_t idealNumerator = 0, clippedNumerator = 0;
+    uint64_t idealNumerator = 0, clippedNumerator = 0, trimmedNumerator = 0;
     for (std::size_t i = 0; i < row.size(); ++i) {
       if (row[i] < 0 || row[i] > 16)
         throw std::invalid_argument("Mapping weights must be in the range 0..16");
@@ -65,18 +76,24 @@ Result process(const std::vector<uint64_t>& packed, const std::vector<uint64_t>&
       if (!input.valid) continue;
       idealNumerator = addProduct(idealNumerator, input.decoded, row[i]);
       clippedNumerator = addProduct(clippedNumerator, input.clipped27, row[i]);
-      trace.weightedSum = addProduct(trace.weightedSum, input.trimmed, row[i]);
+      trimmedNumerator = addProduct(trimmedNumerator, input.trimmed, row[i]);
+      const auto contribution = sixteenthsFromX(input.fractionBaseX, static_cast<unsigned>(row[i]));
+      if (contribution > std::numeric_limits<uint64_t>::max() - trace.weightedSum)
+        throw std::overflow_error("Tower sum exceeds the uint64_t calculation range");
+      trace.weightedSum += contribution;
     }
     if (trace.weightedSum > mask(sumWindow.inputBits))
       throw std::overflow_error("Configured accumulator width is too small for the weighted sum");
     trace.idealEnergy = static_cast<long double>(idealNumerator) / 16;
     trace.clipped27Energy = static_cast<long double>(clippedNumerator) / 16;
-    trace.trimmedEnergy = trace.weightedSum * result.inputWindowScale;
+    trace.trimmedEnergy = static_cast<long double>(trimmedNumerator) * result.inputWindowScale / 16;
+    trace.fractionEnergy = trace.weightedSum * result.inputWindowScale;
     trace.sumReduction = reduceBits(trace.weightedSum, sumWindow);
     toPack.push_back(trace.sumReduction.value);
     summary.mappedInputEnergy += trace.idealEnergy;
     summary.mapped27Energy += trace.clipped27Energy;
     summary.afterInputWindowEnergy += trace.trimmedEnergy;
+    summary.afterFractionsEnergy += trace.fractionEnergy;
     summary.afterSumWindowEnergy += trace.sumReduction.value * result.outputScale;
     summary.saturatedSumHigh += trace.sumReduction.highSaturation;
     summary.saturatedSumRounding += trace.sumReduction.roundingSaturation;
@@ -134,12 +151,44 @@ uint64_t unpack4E4M(uint64_t code) {
   return (33 + 2 * mantissa) << (exponent - 2);
 }
 
+uint64_t sixteenthsFromX(uint64_t x, unsigned k) {
+  if (k < 1 || k > 16)
+    throw std::invalid_argument("A sixteenths coefficient must be in 1..16");
+  // The shift/subtract expressions need the four leading zero bits specified
+  // for the extended register. This also prevents overflow of intermediates.
+  if (x > (std::numeric_limits<uint64_t>::max() >> Config::fractionBits))
+    throw std::overflow_error("X has insufficient headroom for four-bit left shifts");
+  switch (k) {
+    case 1: return x;
+    case 2: return x << 1;
+    case 3: return (x << 1) + x;
+    case 4: return x << 2;
+    case 5: return (x << 2) + x;
+    case 6: return (x << 2) + (x << 1);
+    case 7: return (x << 3) - x;
+    case 8: return x << 3;
+    case 9: return (x << 3) + x;
+    case 10: return (x << 3) + (x << 1);
+    case 11: return (x << 4) - (x << 2) - x;
+    case 12: return (x << 4) - (x << 2);
+    case 13: return (x << 4) - (x << 1) - x;
+    case 14: return (x << 4) - (x << 1);
+    case 15: return (x << 4) - x;
+    case 16: return x << 4;
+  }
+  throw std::invalid_argument("Invalid sixteenths coefficient");
+}
+
 void Config::validate() const {
   inputE.validate(); inputH.validate(); sumE.validate(); sumH.validate();
   if (inputE.inputBits != 27 || inputH.inputBits != 27)
-    throw std::invalid_argument("Input windows operate on the saturated 27-bit decoded inputs");
-  if (sumE.outputBits > 19 || sumH.outputBits > 19)
-    throw std::invalid_argument("Final output must fit the 19-bit input of pack4E4M");
+    throw std::invalid_argument("Input windows operate on 27-bit decoded inputs");
+  if (inputE.outputBits <= fractionBits || inputH.outputBits <= fractionBits)
+    throw std::invalid_argument("Early trimming must retain TB+4 bits, with TB >= 1");
+  if (sumE.outputBits != 19 || sumH.outputBits != 19)
+    throw std::invalid_argument("Final trimming must retain exactly 19 bits");
+  if (overflow27 != InputOverflow27::Reject && overflow27 != InputOverflow27::Saturate)
+    throw std::invalid_argument("Unknown policy for inputs exceeding 27 bits");
   if (!maxContributionsE || !maxContributionsH)
     throw std::invalid_argument("Contribution limits must be positive");
 }
@@ -151,7 +200,7 @@ Result emulateE(const std::vector<uint64_t>& packed, const EMap& mapping,
     if (code > 0xff) throw std::invalid_argument("CE-E input must be an 8-bit 5E3M code");
   Utilities utilities;
   return process(packed, utilities.unpack5e3mToInt(packed), mapping, valid,
-                 config.inputE, config.sumE, config.maxContributionsE);
+                 config.inputE, config.sumE, config.maxContributionsE, config.overflow27, "CE-E");
 }
 
 Result emulateH(const std::vector<std::vector<uint64_t>>& packed, const HMap& mapping,
@@ -190,7 +239,7 @@ Result emulateH(const std::vector<std::vector<uint64_t>>& packed, const HMap& ma
     }
   }
   auto result = process(flat, flatDecoded, flatMap, flatValid,
-                        config.inputH, config.sumH, config.maxContributionsH);
+                        config.inputH, config.sumH, config.maxContributionsH, config.overflow27, "CE-H");
   result.words = words;
   return result;
 }

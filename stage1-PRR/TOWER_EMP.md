@@ -1,7 +1,13 @@
-# EMP tower sums: saturacija i zaokruzivanje
+# EMP tower sums: early trimming TB+4 i sesnaestine
 
-Implementacija uputa i pojasnjenja od 30. studenoga 2026. Polazna verzija je
-`lstolcar/hgcal-tpg-fe`, commit `01c48fff2a4075438b5dea4d225bf66968458425`.
+Implementacija novih tehnickih uputa, pripremljena 8. prosinca 2026. Polazna verzija je
+`lstolcar/hgcal-tpg-fe`, commit `2ea92a353cd8c2ee8e37ba0e2f56138f5b75fbd6`.
+
+Primjenjuje se definicija iz odjeljka 3 dokumenta:
+ako je T rezultat ranog trimminga, X su gornjih TB+4 bita zapisa
+`0000 | T`, tj. `X = T >> 4`. Tablica se zatim primjenjuje na X i daje `k*X`.
+Nakon tog umnoska nema jos jednog dijeljenja sa 16. Ovo nije algoritam
+`(T*k) >> 4`: za T=31 i k=8 rezultat je 8, a ne 15.
 
 ## Pokretanje
 
@@ -9,7 +15,10 @@ Iz korijena repozitorija, uz vec pripremljene DemonstratorTools i HLS ovisnosti:
 
 ```bash
 make -f Makefile.towers check
-./EmulTowerPRRTest.exe
+./EmulTowerPRRTest.exe --input tests/data/tower_emp/low_energy_emp.txt \
+  --map-e tests/data/tower_emp/CE_E_test.vh \
+  --map-h tests/data/tower_emp/CE_H_test.vh \
+  --output output/TowerSumsEMP_early
 ```
 
 I `make EmulTowerPRRTest.exe` sada delegira izgradnju u `Makefile.towers`.
@@ -20,18 +29,22 @@ Ako one jos nisu instalirane, prvo treba dovrsiti standardno postavljanje repozi
 
 Zadani ulaz je `input/stage1-PRR/EMPSample/rx_summary_60.txt`, a mape su
 `input/stage1-PRR/Verilog/CE_{E,H}_dummy_20x30_241217.vh`.
-Program obradi svih 128 paketa, 60 parova linkova, 600 E i 600 H pTT-ova po paketu.
+Taj primjer ima 128 paketa, 60 parova linkova i 600 E/H pTT-ova po paketu,
+ali sadrzi vrijednosti vece od 27 bita. Nova zadana provjera ga odbija.
+Nije ga moguce pretvoriti u ispravan fizikalni uzorak promjenom MSB-a.
 
 ```bash
+# Izricita stresna obrada starog PRR primjera:
 ./EmulTowerPRRTest.exe --input input/stage1-PRR/EMPSample/rx_summary_60.txt \
-  --output output/TowerSumsEMP
+  --input-overflow saturate --output output/TowerSumsEMP_stress
 
 # Detalji samo za prva dva paketa:
-./EmulTowerPRRTest.exe --max-bx 2 --trace --output output/TowerSumsEMP_trace
+./EmulTowerPRRTest.exe --max-bx 2 --trace --input-overflow saturate \
+  --output output/TowerSumsEMP_trace
 
 # Primjer promjene prozora:
-./EmulTowerPRRTest.exe --input-ignore-e 8 --input-ignore-h 8 \
-  --output output/TowerSumsEMP_ignore8
+./EmulTowerPRRTest.exe --input-msb-e 18 --input-msb-h 18 --trim-bits 14 \
+  --input-overflow saturate --output output/TowerSumsEMP_msb18
 ```
 
 `--first-bx` i `--max-bx` biraju pakete po rednom broju, ne po cetverobitnom BX
@@ -39,40 +52,76 @@ zaglavlju koje se ponavlja. `--help` prikazuje sve parametre.
 
 ## Racunanje
 
-1. Postojeci Utilities dekoderi daju puni `uint64_t`. Vrijednosti `>=2^27`
-   prebroje se i saturiraju na `134217727`.
-2. Zajednicka funkcija `tower::reduceBits` prima ulaznu sirinu, izlaznu sirinu
-   i broj ignoriranih najvisih bitova. Bilo koji bit iznad odabranog prozora
-   uzrokuje saturaciju. Inace se dodaje prvi donji odbaceni bit, ako postoji.
-   Zbrajanje ima mjesta za dodatni carry bit i rezultat se ponovno saturira.
-3. Ulazi se mnoze s cjelobrojnim tezinama 1..16 i zbrajaju BEZ `/16` ili `>>4`.
-   E dozvoljava do 6, a H do 25 aktivnih doprinosa po pTT-u. Preuski akumulator
-   prijavljuje gresku; nema tihog preljeva C++ tipa ili odbacivanja bitova.
-4. Ista funkcija reducira E/H sume u konacni integer.
-5. Postojeci 4E4M encoder daje izlazni kod. Saturirani konacni 19-bitni
-   rezultat ide izravno u `0xFF`. Saturacija jednog ULAZA sama ne forsira
-   izlazni pTT na `0xFF`.
+1. Postojeci Utilities dekoderi daju puni `uint64_t`. Svaki valjani ulaz mora
+   biti <=134217727. Zadana politika `--input-overflow reject` prijavljuje
+   podrucje, indeks i vrijednost neispravnog ulaza. Nema tihog skaliranja.
+   Opcija `--input-overflow saturate` zadrzava staru 27-bitnu saturaciju samo
+   za izricito odabrane stresne analize; politika se zapisuje u `run.json`.
+2. Early trimming zadrzava **TB+4** bitova. Zajednicka `tower::reduceBits`
+   provjerava visoke bitove, saturira na sve jedinice ili dodaje prvi donji
+   odbaceni bit. Ako zaokruzivanje prenese jedinicu izvan sirine, saturira.
+3. Zero extension dodaje cetiri vodece nule; to ne mijenja numericku vrijednost.
+   Iz tog TB+8-bitnog zapisa izdvajaju se gornjih TB+4 bita: `X = T >> 4`.
+   Donja cetiri bita odbacuju se bez novog zaokruzivanja u ovom koraku.
+4. `tower::sixteenthsFromX(X,k)` implementira svih 16 redaka tablice iskljucivo
+   posmacima, zbrajanjem i oduzimanjem, pa se doprinosi `k*X` zbrajaju.
+   Cetiri gornje nule daju prostor za mnozenje s najvise 16; svaki doprinos
+   stane u TB+4 bita. Ne odbacuju se jos cetiri bita nakon tablice.
+   E dozvoljava do 6, H do 25 doprinosa. Preuski akumulator prijavljuje gresku.
+5. Ista funkcija za saturaciju i zaokruzivanje reducira sumu na **tocno 19 bita**.
+   Zasebni MSB parametri odredjuju prozor. Zavrsno skracivanje nema dodatna 4 bita.
+6. Zadrzan je postojeci zavrsni 4E4M encoder. Saturirani konacni 19-bitni
+   rezultat daje `0xFF`. Saturacija ulaza sama ne forsira konacni `0xFF`.
 
-| Prozor | Ulazni bitovi | Izlazni bitovi | Ignorirani visoki | Odbaceni niski |
-| --- | ---: | ---: | ---: | ---: |
-| Ulaz E/H | 27 | 14 | 9 | 4 |
-| Suma E | 21 | 19 | 2 | 0 |
-| Suma H | 23 | 19 | 4 | 0 |
+| Korak | Zadana sirina / parametri |
+| --- | --- |
+| Dekodirani ulaz | 27 bita, provjera prije obrade |
+| TB | 14 |
+| Early trimming T | TB+4 = 18 bitova, MSB=17, bitovi 17..0 |
+| Prosireni registar | TB+8 = 22 bita, cetiri vodece nule |
+| X | T>>4; 14 znacajnih bitova unutar 18-bitnog polja |
+| Pojedinacni doprinos kX | najvise 18 bitova |
+| E/H akumulator | 21 / 23 bita |
+| Zavrsni rezultat | 19 bitova, MSB=18 za E i H |
 
-Zadani ulazni prozor su bitovi 17..4 (bit 0 je LSB); bit 3 zaokruzuje,
-a bitovi 26..18 uzrokuju saturaciju. Mijenjati se mogu parametri funkcije,
-pa se iz njih automatski izracuna i skala za izvjestaj o energiji.
+Bit 0 je LSB. `--input-msb-e/h` i `--sum-msb-e/h` daju ukljucivi indeks
+najviseg zadrzanog bita. Alternativno se mogu koristiti stare opcije
+`--input-ignore-e/h` i `--sum-ignore-e/h`; nisu dozvoljene obje opcije za
+isti prozor. Vrijedi `msb = input_bits - ignored_high_bits - 1`.
+
+`--trim-bits 14` zadrzava 18 bitova. Niskorazinska opcija
+`--input-kept-bits 18` bira istu stvar: ta opcija prima stvarnu sirinu TB+4.
+Za zadani MSB=17 nema nizih bitova za early rounding, ali izdvajanje X
+nakon toga svejedno odbacuje cetiri donja bita. MSB=18 zadrzava bitove 18..1,
+pa bit 0 zaokruzuje T prije izdvajanja X. Parametri ne mogu traziti bitove
+ispod bita 0. `--sum-kept-bits` dopusta samo vrijednost 19.
+Za TB=14 dopusteni ulazni MSB indeksi su 17..26 (ignorira se 0..9 visokih
+bitova). Pri promjeni TB treba provjeriti i dovoljnu sirinu akumulatora;
+`--sum-width-e/h` omogucuje promjenu, a premala sirina prijavljuje preljev.
+
+### Priprema 27-bitnih podataka
+
+Prema novim uputama konstantu `float -> int` treba odabrati prije stvaranja
+zapakiranih ulaza, u Python `unpacker_CEE.py` / njegovu pozivatelju. Povecanje
+konstante smanjuje integere. Koristiti fiksnu dokumentiranu konstantu za
+uzorak i provjeriti najvece dekodirane vrijednosti za E i H. Python projekt
+je zaseban; ovaj C++ paket ga ne mijenja i ne bira konstantu bez ulaznih
+fizikalnih podataka.
+
+Promjena te konstante ne mijenja postojeci EMP file. Za ovaj program treba
+ponovno generirati EMP u podrzanom PRR rasporedu ili dobiti odgovarajuci
+novi uzorak. Testni bounded EMP samo je sinteticka provjera aritmetike.
 
 ### Tocna konvencija dekodiranja
 
 Zadrzane su formule iz `Utilities.cpp`, ukljucujuci rekonstrukciju u sredini
 intervala za 5E3M i 5E4M. Puna 5E3M/5E4M vrijednost moze zahtijevati 34/35
-bitova; 27-bitna saturacija je zaseban, vidljiv korak.
+bitova; 27-bitni raspon se provjerava prije trimminga. Saturacija je izricita dodatna opcija.
 
 Postojece funkcije u `TPGBEDataformat.hh` nisu potpuno identicne: 5E4M tamo
 koristi donji rub intervala, a povratni tip je `uint32_t`. One se zato ne
 koriste za ovu siroku energetsku referencu. Konvencija je zapisana u `run.json`.
-Ovo je implementacija dogovorenog privremenog pravila, ne neovisna potvrda FW-a.
+Ovo je implementacija dogovorenog tumacenja uputa, ne neovisna potvrda FW izlaza.
 
 ## EMP raspored
 
@@ -115,7 +164,7 @@ velika energija i nije tretiran kao padding.
 
 ## Usporedba energije
 
-Referentna ulazna energija mjeri se prije 27-bitne saturacije. Dodatno se racuna
+Referentna ulazna energija mjeri se prije eventualne izricito odabrane 27-bitne saturacije. Dodatno se racuna
 idealna energija pojedinog pTT-a prema mapi: `sum(decoded_input * k) / 16`.
 Ako svaki ulaz ima ukupan udio 16, ukupna mapirana energija jednaka je ulaznoj.
 U suprotnom se razlika mapiranja vidi zasebno od gubitka rezanjem.
@@ -124,10 +173,11 @@ Izlazni 4E4M kod se ponovno dekodira u sredinu intervala. Stoga mjerenje
 ukljucuje i konacnu kvantizaciju. Za `d_input` i `d_sum` odbacenih nizih bitova:
 
 ```
-output_energy = decoded_4E4M * 2**(d_input + d_sum) / 16
+output_energy = decoded_4E4M * 2**(d_input + d_sum)
 ```
 
-Sa zadanim parametrima faktor je 1. Jedinice su dekodirani input integeri,
+Dijeljenje sa 16 vec je provedeno pri formiranju X. Sa zadanim parametrima
+`d_input=0`, `d_sum=0`, pa je faktor 1. Jedinice su dekodirani input integeri,
 ne kalibrirani GeV. Usporedba pocinje na izlazu EMP unpackera; ne mjeri
 gubitak koji se dogodio prije zapisivanja zapakiranih energija u EMP.
 
@@ -135,11 +185,16 @@ gubitak koji se dogodio prije zapisivanja zapakiranih energija u EMP.
 
 - `energy.csv`: jedan redak po paketu i podrucju E/H; sirovi i mapirani ulaz,
   medjukoraci, rekonstruirani izlaz, dvije relativne pogreske i svi brojevi
-  saturacija. Referenca nula daje PRAZNO polje relativne pogreske.
+  saturacija. Prva 24 stupca zadrzavaju raspored, uz dodane stupce
+  `after_fractions_energy` i `max_decoded_input`. `after_input_window_energy`
+  mjeri stanje nakon T, a novi stupac nakon odbacivanja cetiriju bitova za X.
+  Referenca nula daje PRAZNO polje relativne pogreske.
 - `ptt_E.csv`, `ptt_H.csv`: jedan redak po paketu; pTT kodovi u heksadekadskom
   obliku, po stupcima. Nisu to dekodirane energije.
-- `run.json`: parametri, raspored, odabir dekodera i potvrda dovrsenog prolaza.
-- Uz `--trace`: `input_trace.csv` i `tower_trace.csv`, svi detalji po ulazu/pTT-u.
+- `run.json`: parametri (ukljucujuci TB, stvarnu sirinu TB+4 i MSB), definicija X,
+  politika za >27 bita, raspored, dekoder i potvrda dovrsenog prolaza.
+- Uz `--trace`: `input_trace.csv` i `tower_trace.csv`, svi detalji po ulazu/pTT-u,
+  ukljucujuci T, X, odbacena donja cetiri bita i energiju nakon bloka sesnaestina.
 
 Standardni izlaz bez tracea za cijeli prilozeni PRR uzorak zauzima oko 0.5 MiB.
 Ako obrada ne uspije, provjeriti poruku i odsutnost uspjesnog `run.json` prije
@@ -151,7 +206,7 @@ koristenja djelomicnih izlaza. Statusi su 0 uspjeh, 1 I/O/runtime, 2 konfiguraci
 firmware aritmetiku, EMP integraciju te CLI/CSV provjere. Aritmeticka referenca
 u testovima koristi dijeljenje i ostatak, a 4E4M encoder usporedjuje se s
 neovisno konstruiranim granicama svih 256 intervala za svih 524288 ulaznih integera.
-Provjeravaju se svi 256/512 ulazni kodovi, svi valjani pocetni 14-bitni prozori,
+Provjeravaju se svi 256/512 ulazni kodovi, svi valjani pocetni 18-bitni prozori,
 male sirine iscrpno, slucajne sirine do 63, nasumicne ponderirane sume, nosenje
 izmedu wordova, promjena skale, nule, pogresne konfiguracije i nevaljane EMP oznake.
 
@@ -164,22 +219,27 @@ Za primjer bez saturacije, generiran C++ testnim programom:
   --output output/TowerSumsEMP_low
 ```
 
-32 paketa: ukupno E `38656 -> 39024` (+0.951986755%),
-H `182016 -> 184832` (+1.547116737%), bez saturacija.
-To su sintetski kontrolni podaci, ne fizikalna procjena rezolucije.
+32 paketa, sa zadanim TB=14 i MSB=17, bez saturacija:
+E `38656 -> 39024` (+0.951986755%), H `182016 -> 177664` (-2.390998594%).
+H energija nakon T ostaje 182016, a nakon izdvajanja X iznosi 178176.
+To su sintetski kontrolni podaci, ne fizikalna procjena rezolucije;
+novo pravilo ne jamci manju pogresku od prethodne obrade.
 
-Isti poziv s `saturation_emp.txt` namjerno izaziva saturacije; `zero_emp.txt`
-provjerava prazna relativna polja bez dijeljenja s nulom. Te tri datoteke i
-mape mogu se regenerirati iskljucivo C++ programom:
+Isti poziv s `bounded_saturation_emp.txt` provjerava saturacije prozora i sume,
+uz sve ulaze manje od 2^27. `saturation_emp.txt` sadrzi ulaze izvan raspona:
+zadana politika mora ga odbiti, a `--input-overflow saturate` omogucuje
+kontrolirani stresni prolaz. `zero_emp.txt` provjerava nule. Datoteke i mape
+mogu se regenerirati iskljucivo C++ programom:
 
 ```bash
 ./test_tower_emp.exe --write-fixtures tests/data/tower_emp
 ```
 
-Prilozeni veliki PRR EMP uzorak sadrzi mnogo vrlo visokih kodova. Zadani uski
-prozor zato daje velik gubitak energije (oko -99.98% E i -99.99% H). To nije
-kriterij prolaska testa: test provjerava tocnost propisane obrade, dok CSV
-pokazuje kvalitetu rekonstrukcije za odabrane podatke i parametre.
+Testovi ukljucuju sve 16 redaka tablice za sve 16384 zadane vrijednosti X,
+razlicite TB, slucaj da rounding promijeni gornji dio prije izdvajanja X,
+T=31 s k=8/16, granice 27 bita, sum-only saturacije i promjenu energetske skale.
+Prilozeni veliki PRR uzorak koristi se za provjeru odbijanja neispravnog raspona
+i izricito odabranu stresnu obradu. Time se ne procjenjuje fizikalna rezolucija.
 
 ## Datoteke i kompatibilnost
 

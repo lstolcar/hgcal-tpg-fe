@@ -78,13 +78,16 @@ void codecs() {
   require(dh.back() == 33822867456ULL, "5E4M decode was truncated to 32 bits");
   require(de[199] < (1ULL << 27) && de[200] >= (1ULL << 27), "5E3M 27-bit boundary incorrect");
   require(dh[383] < (1ULL << 27) && dh[384] >= (1ULL << 27), "5E4M 27-bit boundary incorrect");
-  for (unsigned ignore = 0; ignore <= 13; ++ignore) {
+  for (unsigned ignore = 0; ignore <= 9; ++ignore) {
     tower::Config c; c.inputE.ignoredHighBits = c.inputH.ignoredHighBits = ignore;
+    c.overflow27 = tower::InputOverflow27::Saturate;
     for (auto code : e) {
       auto r = tower::emulateE({code}, {{1}}, c);
       const auto clipped = std::min<uint64_t>(de[code], (uint64_t{1} << 27) - 1);
       require(r.inputs[0].clipped27 == clipped, "5E3M 27-bit saturation incorrect");
       require(r.inputs[0].trimmed == reference(clipped, c.inputE).value, "5E3M window incorrect");
+      require(r.inputs[0].fractionBaseX == reference(clipped, c.inputE).value / 16,
+              "5E3M X did not select the upper bits");
     }
     for (auto code : h[0]) {
       auto values = hdata(); values[0][0] = code;
@@ -93,6 +96,8 @@ void codecs() {
       const auto clipped = std::min<uint64_t>(dh[code], (uint64_t{1} << 27) - 1);
       require(r.inputs[0].clipped27 == clipped, "5E4M 27-bit saturation incorrect");
       require(r.inputs[0].trimmed == reference(clipped, c.inputH).value, "5E4M window incorrect");
+      require(r.inputs[0].fractionBaseX == reference(clipped, c.inputH).value / 16,
+              "5E4M X did not select the upper bits");
     }
   }
   // All 19-bit integers, checked using independently constructed code-bin edges.
@@ -109,35 +114,115 @@ void codecs() {
   require(packed.back() == 255 && tower::unpack4E4M(255) == 516096, "4E4M maximum incorrect");
   rejects([] { tower::unpack4E4M(256); });
 }
+void fractions() {
+  // Independent multiplication reference for every possible default TB=14 X
+  // and every row of the shift/add/subtract table.
+  for (uint64_t x = 0; x < (uint64_t{1} << 14); ++x)
+    for (unsigned k = 1; k <= 16; ++k)
+      require(tower::sixteenthsFromX(x, k) == x * k, "Sixteenths table mismatch");
+  for (unsigned tb = 1; tb <= 23; ++tb) {
+    const uint64_t maximum = (uint64_t{1} << tb) - 1;
+    for (unsigned k = 1; k <= 16; ++k)
+      require(tower::sixteenthsFromX(maximum, k) == maximum * k,
+              "Sixteenths table failed for a different TB");
+    tower::Config c;
+    c.inputE = {27, tb + 4, 0}; // Keep the same MSB=26 while changing TB.
+    c.sumE = {32, 19, 0};
+    const auto r = tower::emulateE({199}, {{1}}, c);
+    const auto t = reference(r.inputs[0].decoded, c.inputE);
+    require(r.inputs[0].trimmed == t.value && r.inputs[0].fractionBaseX == t.value / 16 &&
+            r.towers[0].weightedSum == t.value / 16,
+            "The pipeline did not honor a different TB");
+    require(r.inputWindowScale == std::ldexp(1.0L, 23 - static_cast<int>(tb)),
+            "Changing TB did not update the energy scale");
+  }
+  const uint64_t largest = std::numeric_limits<uint64_t>::max() >> 4;
+  for (unsigned k = 1; k <= 16; ++k)
+    require(tower::sixteenthsFromX(largest, k) == largest * k, "Wide shift intermediate overflowed");
+  rejects([] { tower::sixteenthsFromX(1, 0); });
+  rejects([] { tower::sixteenthsFromX(1, 17); });
+  rejects<std::overflow_error>([&] { tower::sixteenthsFromX(largest + 1, 16); });
+  // PDF section 3: select X BEFORE the table. These distinguish k*(T/16)
+  // from (k*T)/16 and catch accidental division of k*X a second time.
+  const auto half = tower::emulateE({23}, {{8}}); // 5E3M code 23 decodes to 31.
+  const auto whole = tower::emulateE({23}, {{16}});
+  require(half.inputs[0].trimmed == 31 && half.inputs[0].fractionBaseX == 1,
+          "X contains the discarded low four bits");
+  require(half.towers[0].weightedSum == 8 && whole.towers[0].weightedSum == 16,
+          "Wrong order of X selection and multiplication, or a second /16");
+  const auto guard = tower::emulateE({33}, {{16}}); // Decode=76, T=76, X=4.
+  require(guard.inputs[0].trimmed == 76 && guard.towers[0].weightedSum == 64,
+          "Old round-to-14-bits arithmetic is still being used");
+  require(guard.towers[0].trimmedEnergy == 76 && guard.towers[0].fractionEnergy == 64,
+          "Dropping the four fraction bits is missing from energy diagnostics");
+  tower::Config rounded;
+  rounded.inputE.ignoredHighBits = 8; // msb=18, 18-bit T, discard bit 0.
+  const auto roundedInput = tower::emulateE({23}, {{16}}, rounded);
+  require(roundedInput.inputs[0].trimmed == 16 && roundedInput.inputs[0].fractionBaseX == 1,
+          "Input rounding was performed after X extraction");
+  require(roundedInput.towers[0].weightedSum == 16 && roundedInput.outputScale == 2,
+          "Energy scale contains an extra factor of sixteen");
+  const auto small = tower::emulateE({1}, {{16}});
+  require(small.summary.inputEnergy == 1 && small.summary.afterFractionsEnergy == 0 &&
+          small.summary.outputEnergy == 0, "Very small energies should be discarded when X is zero");
+}
+void inputPolicy() {
+  require(tower::emulateE({199}, {{1}}).summary.saturated27 == 0,
+          "A valid 27-bit E input was rejected");
+  rejects<std::domain_error>([] { tower::emulateE({200}, {{1}}); });
+  auto values = hdata(); values[0][0] = 383;
+  auto map = hmap(1); map[0][0][0] = 1;
+  require(tower::emulateH(values, map).summary.saturated27 == 0,
+          "A valid 27-bit H input was rejected");
+  values[0][0] = 384;
+  rejects<std::domain_error>([&] { tower::emulateH(values, map); });
+  tower::Config stress; stress.overflow27 = tower::InputOverflow27::Saturate;
+  require(tower::emulateE({200}, {{1}}, stress).summary.saturated27 == 1,
+          "Explicit saturation policy lost its diagnostic counter");
+  rejects([] { tower::Config c; c.sumE.outputBits = 18; c.validate(); });
+  rejects([] { tower::Config c; c.inputE.outputBits = 4; c.validate(); });
+  rejects([] { tower::Config c; c.inputE.ignoredHighBits = 10; c.validate(); });
+}
 void sums() {
-  const auto small = tower::emulateE({32}, {{16}}); // Decode=68, round(68/16)=4.
-  require(small.inputs[0].decoded == 68 && small.inputs[0].trimmed == 4, "Known input case failed");
+  const auto small = tower::emulateE({32}, {{16}}); // Decode=68, T=68, X=4.
+  require(small.inputs[0].decoded == 68 && small.inputs[0].trimmed == 68 &&
+          small.inputs[0].fractionBaseX == 4, "Known input case failed");
   require(small.towers[0].weightedSum == 64 && small.towers[0].packed == 48 &&
           small.towers[0].reconstructed == 66, "Known end-to-end case failed");
   require(small.summary.inputEnergy == 68 && small.summary.mappedInputEnergy == 68 &&
           small.summary.outputEnergy == 66 && small.outputScale == 1, "Energy accounting failed");
   for (int k = 1; k <= 16; ++k) {
-    const auto r = tower::emulateE({36}, {{k}}); // Decode=100, trim=6.
+    const auto r = tower::emulateE({36}, {{k}}); // Decode=100, T=100, X=6.
     require(r.towers[0].weightedSum == uint64_t(6 * k), "Weighted sum is incorrect or divided by 16");
     require(r.towers[0].idealEnergy == 100.0L * k / 16, "Ideal weighted reference incorrect");
   }
-  auto e = tower::emulateE(std::vector<uint64_t>(6, 255), {std::vector<int>(6, 16)});
+  tower::Config stress; stress.overflow27 = tower::InputOverflow27::Saturate;
+  auto e = tower::emulateE(std::vector<uint64_t>(6, 255), {std::vector<int>(6, 16)}, stress);
   require(e.towers[0].weightedSum == 1572768 && e.towers[0].packed == 255,
           "Maximum six-term E sum or saturation incorrect");
   require(e.summary.saturated27 == 6 && e.summary.saturatedInputHigh == 6 &&
           e.summary.saturatedSumHigh == 1, "E saturation counters incorrect");
-  const auto one = tower::emulateE({255}, {{1}});
-  require(one.inputs[0].trimmed == 16383 && one.towers[0].packed != 255 &&
+  const auto validE = tower::emulateE(std::vector<uint64_t>(6, 127), {std::vector<int>(6, 16)});
+  require(validE.summary.saturated27 == 0 && validE.summary.saturatedInputHigh == 0 &&
+          validE.summary.saturatedSumHigh == 1, "E sum-only saturation was missed");
+  const auto one = tower::emulateE({255}, {{1}}, stress);
+  require(one.inputs[0].trimmed == 262143 && one.inputs[0].fractionBaseX == 16383 &&
+          one.towers[0].packed != 255 &&
           !one.towers[0].sumReduction.saturated(), "Input saturation incorrectly forced output to 0xFF");
   auto values = hdata(5);
   auto map = hmap(5);
   for (std::size_t i = 0; i < 25; ++i) { values[i % 6][i / 6] = 511; map[0][i / 6][i % 6] = 16; }
-  const auto h = tower::emulateH(values, map);
+  const auto h = tower::emulateH(values, map, stress);
   require(h.towers[0].weightedSum == 6553200 && h.towers[0].packed == 255,
           "Maximum 25-term H sum or saturation incorrect");
   require(h.summary.saturated27 == 25 && h.summary.saturatedInputHigh == 25 &&
           h.summary.saturatedSumHigh == 1, "H saturation counters incorrect");
-  auto two = hdata(); two[0][0] = two[1][0] = 8;
+  auto boundedH = values;
+  for (auto& row : boundedH) for (auto& code : row) code = 239; // Decode=258048.
+  const auto validH = tower::emulateH(boundedH, map);
+  require(validH.summary.saturated27 == 0 && validH.summary.saturatedInputHigh == 0 &&
+          validH.summary.saturatedSumHigh == 1, "H sum-only saturation was missed");
+  auto two = hdata(); two[0][0] = two[1][0] = 16;
   auto twoMap = hmap(1); twoMap[0][0][0] = twoMap[0][0][1] = 1;
   require(tower::emulateH(two, twoMap).towers[0].weightedSum == 2, "H word contributions lost");
   auto valid = std::vector<std::vector<bool>>(6, std::vector<bool>(5, false));
@@ -158,11 +243,12 @@ void sums() {
   rejects([] { tower::emulateE({1}, {{17}}); });
   rejects([] { tower::emulateE({1}, {{1, 2}}); });
   rejects([] { tower::emulateE(std::vector<uint64_t>(7), {std::vector<int>(7, 1)}); });
-  rejects([&] { auto m = map; m[0][4][1] = 1; tower::emulateH(values, m); });
+  rejects([&] { auto m = map; m[0][4][1] = 1; tower::emulateH(values, m, stress); });
   rejects([] { tower::emulateH({}, {}); });
   rejects([] { auto v = hdata(); v[0][0] = 512; tower::emulateH(v, hmap(1)); });
   rejects<std::overflow_error>([] {
     tower::Config wrong; wrong.sumE = {19, 19, 0};
+    wrong.overflow27 = tower::InputOverflow27::Saturate;
     tower::emulateE(std::vector<uint64_t>(6, 255), {std::vector<int>(6, 16)}, wrong);
   });
 }
@@ -188,8 +274,9 @@ void randomSums() {
   std::mt19937_64 random(112358);
   for (unsigned trial = 0; trial < 2000; ++trial) {
     tower::Config c;
-    c.inputE.ignoredHighBits = random() % 14;
-    c.inputH.ignoredHighBits = random() % 14;
+    c.inputE.ignoredHighBits = random() % 10;
+    c.inputH.ignoredHighBits = random() % 10;
+    c.overflow27 = tower::InputOverflow27::Saturate;
     c.sumE.ignoredHighBits = random() % 3;
     c.sumH.ignoredHighBits = random() % 5;
     std::vector<uint64_t> packedE(6);
@@ -215,7 +302,7 @@ void randomSums() {
           const auto x = decodedReference(code, region ? 4 : 3);
           const auto clipped = std::min<uint64_t>(x, (uint64_t{1} << 27) - 1);
           numerator += x * k;
-          expected += reference(clipped, inputWindow).value * k;
+          expected += (reference(clipped, inputWindow).value / 16) * k;
         }
         const auto final = reference(expected, sumWindow);
         const auto code = packedReference(final.value);
@@ -257,7 +344,7 @@ void mappingValidation() {
 }
 int main() {
   try {
-    windows(); codecs(); sums(); randomSums(); mappingValidation();
+    windows(); codecs(); fractions(); inputPolicy(); sums(); randomSums(); mappingValidation();
     std::cout << "Firmware arithmetic: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception& e) {
