@@ -61,11 +61,9 @@ dump_event.exe: test-beam_Sep24_macros/dump_event.cpp inc/*.*  TPGFEEmulation/*.
 GenerateEmpRxFile.exe: TPGStage1Emulation/GenerateEmpRxFile.cpp inc/*.*  TPGFEEmulation/*.hh TPGStage1Emulation/*.hh TPGStage2Emulation/*.hh common/inc/*.h
 	g++ $(LDFLAGS) $(CPPFLAGS)  TPGStage1Emulation/GenerateEmpRxFile.cpp -I TPGStage2Emulation/ -IEMPTools/HLS_arbitrary_Precision_Types/include/ -l yaml-cpp `root-config --libs --cflags` -o GenerateEmpRxFile.exe
 
-TowerPreEmulTest.exe: TPGStage1Emulation/TowerSums.h TPGStage1Emulation/Utilities.h
-	g++ $(CPPFLAGS) -c TPGStage1Emulation/Utilities.cpp -o Utilities.o
-	g++ $(CPPFLAGS) -c TPGStage1Emulation/TowerSums.cpp -o TowerSums.o	
-	g++ $(CPPFLAGS) stage1-PRR/TowerPreEmulTest.cpp  Utilities.o TowerSums.o -o TowerPreEmulTest.exe
-	rm *.o
+.PHONY: TowerPreEmulTest.exe
+TowerPreEmulTest.exe:
+	$(MAKE) -f Makefile.towers TowerPreEmulTest.exe
 
 TestUnpackerTCProcInterface.exe: stage1-PRR/TestUnpackerTCProcInterface.cpp TPGFEEmulation/*.hh  TPGStage1Emulation/*.hh common/inc/*.h inc/*.*
 	g++ -I TPGStage1Emulation/ -I. TPGStage1Emulation/HGCalLayer1PhiOrderFwImpl.cc -I. -I common/inc -I inc -I TPGFEEmulation/ -I TPGStage2Emulation/ -I EMPTools/ stage1-PRR/TestUnpackerTCProcInterface.cpp -L /opt/local/lib  -l yaml-cpp `root-config --libs --cflags` -I`root-config --incdir` EMPTools/CMSSWCode/L1Trigger/DemonstratorTools/src/* -IEMPTools/CMSSWCode/ -IEMPTools/HLS_arbitrary_Precision_Types/include/ -I$(BOOST)/include -lboost_iostreams -lz -llzma $(LDFLAGS) $(CPPFLAGS) `root-config --libs --cflags` -o TestUnpackerTCProcInterface.exe

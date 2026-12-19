@@ -48,3 +48,8 @@ data_v11_rx_MsCounter
 !/tests/data/tower_emp/
 !/tests/data/tower_emp/*.txt
 !/tests/data/tower_emp/*.vh
+
+# Small C++ EMP test fixtures.
+!/tests/data/tower_vfin/
+!/tests/data/tower_vfin/*.txt
+!/tests/data/tower_vfin/*.vh

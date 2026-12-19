@@ -1,0 +1,10 @@
+
+
+# Preserve supplied vFin reference vectors byte for byte.
+tests/data/tower_vfin/* -text
+tests/data/tower_vfin/inputs_E_PRR_fullTest_max27b_9b_5e3m.txt whitespace=cr-at-eol
+tests/data/tower_vfin/parameters_3_E_vFin.vh whitespace=-blank-at-eol
+
+# Preserve supplied vFin reference vectors byte for byte.
+tests/data/tower_vfin/inputs_H_PRR_fullTest_max27b.txt whitespace=cr-at-eol
+tests/data/tower_vfin/parameters_3_H_vFin.vh whitespace=-blank-at-eol

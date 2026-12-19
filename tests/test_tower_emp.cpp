@@ -209,11 +209,11 @@ void repositorySample() {
       "input/stage1-PRR/Verilog/CE_E_dummy_20x30_241217.vh", 600, 120);
   const auto mapH = ts.vhArchInputToArray_CE_H(
       "input/stage1-PRR/Verilog/CE_H_dummy_20x30_241217.vh", 600, 360, "oneSize");
-  rejects<std::domain_error>([&] { ts.emulateFirmwareCE_E(input.moduleSums, mapE); });
-  rejects<std::domain_error>([&] { ts.emulateFirmwareCE_H(input.stcs, mapH, {}, input.validStcs); });
+  rejects<std::domain_error>([&] { ts.emulateCE_E(input.moduleSums, mapE); });
+  rejects<std::domain_error>([&] { ts.emulateCE_H(input.stcs, mapH, {}, input.validStcs); });
   tower::Config stress; stress.overflow27 = tower::InputOverflow27::Saturate;
-  const auto e = ts.emulateFirmwareCE_E(input.moduleSums, mapE, stress);
-  const auto h = ts.emulateFirmwareCE_H(input.stcs, mapH, stress, input.validStcs);
+  const auto e = ts.emulateCE_E(input.moduleSums, mapE, stress);
+  const auto h = ts.emulateCE_H(input.stcs, mapH, stress, input.validStcs);
   require(e.towers.size() == 600 && h.towers.size() == 600 &&
           e.summary.inputEnergy > 0 && h.summary.inputEnergy > 0, "Repository EMP processing failed");
   for (const auto& t : e.towers) require(t.packed < 256, "E packed tower exceeds 8 bits");

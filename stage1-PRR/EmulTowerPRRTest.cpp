@@ -1,6 +1,7 @@
 // EMPv2 -> PRR ECON payloads -> firmware tower sums -> energy accounting.
 #include "TowerSums.h"
 #include "TowerEmpReader.h"
+#include "TowerVFin.h"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -13,6 +14,9 @@ struct Options {
   std::string mapE = "input/stage1-PRR/Verilog/CE_E_dummy_20x30_241217.vh";
   std::string mapH = "input/stage1-PRR/Verilog/CE_H_dummy_20x30_241217.vh";
   std::string output = "output/TowerSumsEMP";
+  std::string parametersE, parametersH;
+  std::optional<tower::VFinParametersE> profileE;
+  std::optional<tower::VFinParametersH> profileH;
   tower::Config config;
   std::size_t first = 0, maximum = std::numeric_limits<std::size_t>::max();
   bool trace = false, streamOrder = true;
@@ -21,12 +25,16 @@ void usage() {
   std::cout << "Usage: ./EmulTowerPRRTest.exe [options]\n"
     "  --input FILE             PRR EMPv2 input (default: rx_summary_60.txt)\n"
     "  --map-e FILE --map-h FILE CE-E / CE-H Verilog mappings\n"
+    "  --parameters-e FILE --parameters-h FILE  E/H vFin parameters (use together)\n"
+    "                           Files define independent E/H windows and dimensions;\n"
+    "                           cannot combine with manual bit/window options\n"
     "  --output DIRECTORY       Results (default: output/TowerSumsEMP)\n"
     "  --first-bx N --max-bx N   Select packets by index (default: all)\n"
     "  --trim-bits N            TB; early trimming retains TB+4 bits (default: 14)\n"
     "  --input-msb-e N          Highest retained E bit, zero-based (default: 17)\n"
     "  --input-msb-h N          Highest retained H bit, zero-based (default: 17)\n"
-    "  --input-overflow POLICY  reject (default), or saturate for explicit studies\n"
+    "  --input-overflow POLICY  reject or saturate; default is saturate with parameter\n"
+    "                           files, reject with manual/legacy defaults\n"
     "  --input-ignore-e N       Alternative to input-msb-e (default: 9)\n"
     "  --input-ignore-h N       Alternative to input-msb-h (default: 9)\n"
     "  --input-kept-bits N      Actual retained TB+4 width (default: 18)\n"
@@ -51,6 +59,7 @@ Options parse(int argc, char** argv) {
   Options o;
   std::array<std::optional<unsigned>, 4> requestedMsb;
   std::array<bool, 4> requestedIgnore{};
+  bool manualBits = false, explicitOverflow = false;
   for (int i = 1; i < argc; ++i) {
     const std::string key = argv[i];
     if (key == "--trace") { o.trace = true; continue; }
@@ -60,9 +69,14 @@ Options parse(int argc, char** argv) {
     else if (key == "--map-e") o.mapE = value;
     else if (key == "--map-h") o.mapH = value;
     else if (key == "--output") o.output = value;
+    else if (key == "--parameters-e" || key == "--parameters-h") {
+      if (value.empty()) throw std::invalid_argument("Parameter file path must not be empty");
+      (key == "--parameters-e" ? o.parametersE : o.parametersH) = value;
+    }
     else if (key == "--first-bx") o.first = number(value);
     else if (key == "--max-bx") o.maximum = number(value);
     else if (key == "--input-overflow") {
+      explicitOverflow = true;
       if (value != "reject" && value != "saturate")
         throw std::invalid_argument("--input-overflow must be reject or saturate");
       o.config.overflow27 = value == "reject" ? tower::InputOverflow27::Reject
@@ -73,11 +87,12 @@ Options parse(int argc, char** argv) {
         throw std::invalid_argument("--stc-order must be streams or sequential");
       o.streamOrder = value == "streams";
     } else {
+      manualBits = true;
       const auto n = number(value);
       if (n > 63) throw std::invalid_argument("Bit parameters cannot exceed 63");
       const auto bits = static_cast<unsigned>(n);
       if (key == "--trim-bits") {
-        if (bits < 1 || bits > 23) throw std::invalid_argument("TB must be in 1..23");
+        if (bits < 1 || bits > 27) throw std::invalid_argument("TB must be in 1..27");
         o.config.inputE.outputBits = o.config.inputH.outputBits = bits + tower::Config::fractionBits;
       }
       else if (key == "--input-msb-e") requestedMsb[0] = bits;
@@ -102,6 +117,18 @@ Options parse(int argc, char** argv) {
       else if (key == "--sum-kept-bits") o.config.sumE.outputBits = o.config.sumH.outputBits = bits;
       else throw std::invalid_argument("Unknown option: " + key);
     }
+  }
+  if (o.parametersE.empty() != o.parametersH.empty())
+    throw std::invalid_argument("Specify both --parameters-e and --parameters-h");
+  if (!o.parametersE.empty()) {
+    if (manualBits)
+      throw std::invalid_argument("Parameter files cannot be combined with manual bit/window options");
+    o.profileE = tower::readVFinParametersE(o.parametersE);
+    o.profileH = tower::readVFinParametersH(o.parametersH);
+    const auto e = o.profileE->config(), h = o.profileH->config();
+    o.config.inputE = e.inputE; o.config.sumE = e.sumE;
+    o.config.inputH = h.inputH; o.config.sumH = h.sumH;
+    if (!explicitOverflow) o.config.overflow27 = tower::InputOverflow27::Saturate;
   }
   tower::BitWindow* windows[]{&o.config.inputE, &o.config.inputH, &o.config.sumE, &o.config.sumH};
   for (unsigned i = 0; i < 4; ++i) if (requestedMsb[i]) {
@@ -154,7 +181,7 @@ void record(std::ostream& energy, std::ostream& packed,
       << i / result.words << ',' << i % result.words << ',' << x.valid << ',' << x.packed << ','
       << x.decoded << ',' << x.clipped27 << ',' << x.trimmed << ',' << x.totalWeight << ','
       << x.saturated27 << ',' << x.inputReduction.highSaturation << ','
-      << x.inputReduction.roundingSaturation << ',' << x.fractionBaseX << ','
+      << x.inputReduction.roundingSaturation << ',' << x.integerPart << ','
       << (x.trimmed & 15) << '\n';
   }
   if (towerTrace) for (std::size_t i = 0; i < result.towers.size(); ++i) {
@@ -192,11 +219,18 @@ void metadata(const fs::path& path, const Options& o, const tower::EmpReader& re
       << "  \"trace\": " << (o.trace ? "true" : "false") << ",\n"
       << "  \"energy_unit\": \"decoded input integer units; not calibrated GeV\",\n"
       << "  \"decoder\": \"Utilities.cpp midpoint 5E3M/5E4M\",\n"
-      << "  \"algorithm\": \"early_trim_tb_plus_4_then_x_times_k\",\n"
-      << "  \"fraction_rule\": \"X = T >> 4; contribution = k*X; no second /16\",\n"
+      << "  \"algorithm\": \"vfin_multiply_then_shift\",\n"
+      << "  \"fraction_rule\": \"contribution = (T*k)>>4\",\n"
       << "  \"input_overflow\": \""
       << (o.config.overflow27 == tower::InputOverflow27::Reject ? "reject" : "saturate") << "\",\n"
-      << "  \"completed\": true,\n  \"windows\": {\n";
+      << "  \"configuration_source\": \"" << (o.profileE ? "parameter_files" : "manual_or_legacy_defaults") << "\",\n"
+      << "  \"output_scale_e\": " << std::ldexp(1.0L, o.config.inputE.shift() + o.config.sumE.shift()) << ",\n"
+      << "  \"output_scale_h\": " << std::ldexp(1.0L, o.config.inputH.shift() + o.config.sumH.shift()) << ",\n"
+      << "  \"parameters_e\": ";
+  if (o.profileE) out << std::quoted(o.parametersE); else out << "null";
+  out << ",\n  \"parameters_h\": ";
+  if (o.profileH) out << std::quoted(o.parametersH); else out << "null";
+  out << ",\n  \"completed\": true,\n  \"windows\": {\n";
   const tower::BitWindow windows[]{o.config.inputE, o.config.inputH, o.config.sumE, o.config.sumH};
   const char* names[]{"input_e", "input_h", "sum_e", "sum_h"};
   for (unsigned i = 0; i < 4; ++i) {
@@ -207,7 +241,7 @@ void metadata(const fs::path& path, const Options& o, const tower::EmpReader& re
       << ", \"discarded_low_bits\": " << windows[i].shift();
     if (i < 2) out << ", \"target_bits_tb\": " << windows[i].outputBits - tower::Config::fractionBits
       << ", \"extended_register_bits\": " << windows[i].outputBits + tower::Config::fractionBits
-      << ", \"leading_zero_bits\": 4, \"x_discarded_low_bits\": 4";
+      << ", \"fraction_bits\": 4, \"fraction_shift_after_multiplication\": 4";
     out << "}" << (i < 3 ? "," : "") << '\n';
   }
   out << "  }\n}\n";
@@ -227,6 +261,12 @@ int main(int argc, char** argv) {
     if (eDimensions.first != static_cast<int>(reader.pairs() * 2) ||
         hDimensions.first != static_cast<int>(reader.pairs() * 6))
       throw std::invalid_argument("PRR mapping dimensions must be 2 E inputs and 6 H slots per link pair");
+    if (options.profileE && (options.profileE->inputs != static_cast<std::size_t>(eDimensions.first) ||
+                            options.profileE->outputs != static_cast<std::size_t>(eDimensions.second)))
+      throw std::invalid_argument("CE-E parameter dimensions do not match the mapping and EMP input");
+    if (options.profileH && (options.profileH->inputChannels() != static_cast<std::size_t>(hDimensions.first) ||
+                            options.profileH->outputs != static_cast<std::size_t>(hDimensions.second)))
+      throw std::invalid_argument("CE-H parameter dimensions do not match the mapping and EMP input");
     const auto eMap = sums.vhArchInputToArray_CE_E(options.mapE, eDimensions.second, eDimensions.first);
     const auto hMap = sums.vhArchInputToArray_CE_H(options.mapH, hDimensions.second, hDimensions.first, "oneSize");
     if (options.first >= reader.packets()) throw std::invalid_argument("--first-bx is outside the EMP file");
@@ -251,7 +291,7 @@ int main(int argc, char** argv) {
     if (options.trace) {
       inputTrace = open(output / "input_trace.csv"); towerTrace = open(output / "tower_trace.csv");
       inputTrace << "packet,bx,region,input_channel,word,valid,packed,decoded,clipped_27,trimmed,total_weight,"
-        "saturated_27,saturated_input_high,saturated_input_rounding,fraction_base_x,fraction_discarded_low4\n";
+        "saturated_27,saturated_input_high,saturated_input_rounding,trimmed_integer_part,trimmed_fraction_low4\n";
       towerTrace << "packet,bx,region,tower,ideal_energy,after_27_energy,after_input_window_energy,weighted_sum,"
         "reduced_sum,packed_4e4m,reconstructed_integer,output_energy,saturated_sum_high,saturated_sum_rounding,"
         "after_fractions_energy\n";
@@ -259,8 +299,8 @@ int main(int argc, char** argv) {
     Totals totalsE, totalsH;
     for (std::size_t i = options.first; i < options.first + count; ++i) {
       const auto event = reader.packet(i);
-      const auto e = sums.emulateFirmwareCE_E(event.moduleSums, eMap, options.config);
-      const auto h = sums.emulateFirmwareCE_H(event.stcs, hMap, options.config, event.validStcs);
+      const auto e = sums.emulateCE_E(event.moduleSums, eMap, options.config);
+      const auto h = sums.emulateCE_H(event.stcs, hMap, options.config, event.validStcs);
       record(energy, packedE, options.trace ? &inputTrace : nullptr,
              options.trace ? &towerTrace : nullptr, event, 'E', e);
       record(energy, packedH, options.trace ? &inputTrace : nullptr,

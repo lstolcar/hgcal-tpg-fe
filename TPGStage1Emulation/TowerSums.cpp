@@ -1,25 +1,9 @@
-//Code from Marko Kovac
-
-// Include classes
+// CE-E / CE-H tower sums: mapping and the single arithmetic implementation.
 #include "TowerSums.h"
+#include <cmath>
+#include <limits>
 
-
-//=================
-TowerSums::TowerSums()
-{
-}
-//=================
-
-
-//===========
-TowerSums::~TowerSums()
-{
-}
-//===========
-
-
-
-//==============================================================================
+// Mapping-file input: tower -> input channel[/word] -> coefficient k/16.
 pair<int, int> TowerSums::getParametersFromVhFile( const string& inputFileName )
 {
    ifstream inputFile(inputFileName);
@@ -143,895 +127,233 @@ vector<vector<vector<int>>> TowerSums::vhArchInputToArray_CE_H(const string& pat
    return result;
 }
 
-vector<uint64_t> TowerSums::readInputEnergies_CE_E( const string& inputFileName )
-{
-   
-   vector<uint64_t> output;
-   ifstream inputFile(inputFileName);
-    
-   if (!inputFile.is_open())
-   {
-      cerr << "Error: Could not open file " << inputFileName << endl;
-      return output;  // Return an empty vector if the file cannot be opened
-   }
+// Shared reduction, fraction arithmetic and per-tower calculation.
+namespace tower {
+namespace {
+uint64_t mask(unsigned bits) { return (uint64_t{1} << bits) - 1; }
 
-   string line;
-   while (getline(inputFile, line))
-   {
-      // Convert the binary string to an integer
-      uint64_t value = stoi(line, nullptr, 2);
-      output.push_back(value);
-   }
-   
-   inputFile.close();
-   return output;
-}
-//===============================================================================
-
-
-
-//===================================================================================================
-vector<vector<uint64_t>> TowerSums::readInputEnergies_CE_H( const string& inputFileName, int input_size )
-{
-   
-   vector<vector<uint64_t>> output(6, vector<uint64_t>(input_size, 0));
-   ifstream inputFile(inputFileName);
-    
-   if (!inputFile.is_open())
-   {
-      cerr << "Error: Could not open file " << inputFileName << endl;
-      return output;  // Return an empty vector if the file cannot be opened
-   }
-   
-   
-   string line;
-   int counter = -1;
-   
-   while (getline(inputFile, line) && counter < input_size - 1)
-   {
-      counter++;
-        
-      // Strip the line and split by whitespace
-      stringstream iss(line);
-      string binaryString;
-      int col = 0;
-
-      // Process each binary number in the line
-      while (iss >> binaryString && col < 6)
-      {
-         // Convert binary string to integer
-         output[col][counter] = stoi(binaryString, nullptr, 2);
-         col++;
-      }
-   }
-
-   inputFile.close();
-   return output;
-
-}
-//===================================================================================================
-
-
-
-//===========================================================================
-vector<uint64_t> TowerSums::unpackInteger3m(const vector<uint64_t>& inputData)
-{
-   
-   return utilities.unpack5e3mToInt(inputData);
-   
-}
-//===========================================================================
-
-
-
-//===========================================================================================
-vector<vector<uint64_t>> TowerSums::unpackInteger4m(const vector<vector<uint64_t>>& inputData)
-{
-   
-   return utilities.unpack5e4mToInt(inputData);
-   
-}
-//===========================================================================================
-
-
-
-//=========================================================================================
-vector<uint64_t> TowerSums::addVectors(const vector<uint64_t>& a, const vector<uint64_t>& b)
-{
-   
-   return utilities.addVectors(a, b);
-   
-}
-//===========================================================================================
-
-
-
-//==========================================================================================================================================================
-vector<uint64_t> TowerSums::summation( const vector<uint64_t>& inputData, const vector<vector<int>>& matrixArc, int summatorVersion, bool summationTypeFlag)
-{
-   vector<uint64_t> output;
-   
-   for (size_t i = 0; i < matrixArc.size(); i++)
-   {
-      if (summatorVersion == 1)
-      {
-         int sumTemp = 0;
-         const vector<int>& currentArc = matrixArc[i]; // getting one line representing architecture for one output
-         
-         for (size_t j = 0; j < currentArc.size(); j++)
-         {
-            if (currentArc[j] == 0)
-            {
-               // Do nothing; the i-th output is not connected to i-th input
-            }
-            else if (currentArc[j] == 1)
-            {
-               int temp1 = inputData[j] >> 4;
-               
-               if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                    temp1 += 1;
-               }
-               
-               sumTemp += temp1;
-            }
-            else if (currentArc[j] == 2)
-            {
-               int temp2 = inputData[j] >> 3;
-               
-               if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                    temp2 += 1;
-               }
-               
-               sumTemp += temp2;
-            }
-            else if (currentArc[j] == 3)
-            {
-               int temp3_1 = inputData[j] >> 3;
-               int temp3_2 = inputData[j] >> 4;
-               
-               if (((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp3_1 += 1;
-                  temp3_2 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp3_1 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp3_2 += 1;
-               }
-               
-               sumTemp += temp3_1 + temp3_2;
-            }
-            else if (currentArc[j] == 4)
-            {
-               int temp4 = inputData[j] >> 2;
-               
-               if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                    temp4 += 1;
-               }
-               
-               sumTemp += temp4;
-            }
-            else if (currentArc[j] == 5)
-            {
-               int temp5_1 = inputData[j] >> 2;
-               int temp5_2 = inputData[j] >> 4;
-               
-               if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp5_1 += 1;
-                  temp5_2 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp5_1 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp5_2 += 1;
-               }
-               
-               sumTemp += temp5_1 + temp5_2;
-            }
-            else if (currentArc[j] == 6)
-            {
-               int temp6_1 = inputData[j] >> 2;
-               int temp6_2 = inputData[j] >> 3;
-               
-               if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp6_1 += 1;
-                  temp6_2 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp6_1 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp6_2 += 1;
-               }
-               
-               sumTemp += temp6_1 + temp6_2;
-            }
-            else if (currentArc[j] == 7)
-            {
-               int temp7_1 = inputData[j] >> 2;
-               int temp7_2 = inputData[j] >> 3;
-               int temp7_3 = inputData[j] >> 4;
-               
-               if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp7_1 += 1;
-                  temp7_2 += 1;
-                  temp7_3 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp7_1 += 1;
-                  temp7_2 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp7_1 += 1;
-                  temp7_3 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp7_2 += 1;
-                  temp7_3 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp7_1 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp7_2 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp7_3 += 1;
-               }
-               
-               sumTemp += temp7_1 + temp7_2 + temp7_3;
-            }
-            else if (currentArc[j] == 8)
-            {
-               int temp8 = inputData[j] >> 1;
-              
-               if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp8 += 1;
-               }
-               
-               sumTemp += temp8;
-            }
-            else if (currentArc[j] == 9)
-            {
-               int temp9_1 = inputData[j] >> 1;
-               int temp9_2 = inputData[j] >> 4;
-               
-               if ((inputData[j] & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp9_1 += 1;
-                  temp9_2 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp9_1 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp9_2 += 1;
-               }
-               
-               sumTemp += temp9_1 + temp9_2;
-            }
-            else if (currentArc[j] == 10)
-            {
-               int temp10_1 = inputData[j] >> 1;
-               int temp10_2 = inputData[j] >> 3;
-               
-               if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                    temp10_1 += 1;
-                    temp10_2 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp10_1 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp10_2 += 1;
-               }
-               
-               sumTemp += temp10_1 + temp10_2;
-            }
-            else if (currentArc[j] == 11)
-            {
-               int temp11_1 = inputData[j] >> 1;
-               int temp11_2 = inputData[j] >> 3;
-               int temp11_3 = inputData[j] >> 4;
-               
-               if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp11_1 += 1;
-                  temp11_2 += 1;
-                  temp11_3 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp11_1 += 1;
-                  temp11_2 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp11_1 += 1;
-                  temp11_3 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp11_2 += 1;
-                  temp11_3 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp11_1 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp11_2 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp11_3 += 1;
-               }
-               
-               sumTemp += temp11_1 + temp11_2 + temp11_3;      
-            }
-            else if (currentArc[j] == 12)
-            {
-               int temp12_1 = (inputData[j]) >> 1;
-               int temp12_2 = (inputData[j]) >> 2;
-
-               if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp12_1 += 1;
-                  temp12_2 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp12_1 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp12_2 += 1;
-               }
-
-               sumTemp += temp12_1 + temp12_2;
-            }
-            else if (currentArc[j] == 13)
-            {
-               int temp13_1 = (inputData[j]) >> 1;
-               int temp13_2 = (inputData[j]) >> 2;
-               int temp13_3 = (inputData[j]) >> 4;
-
-               if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp13_1 += 1;
-                  temp13_2 += 1;
-                  temp13_3 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp13_1 += 1;
-                  temp13_2 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp13_1 += 1;
-                  temp13_3 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp13_2 += 1;
-                  temp13_3 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp13_1 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp13_2 += 1;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp13_3 += 1;
-               }
-               
-               sumTemp += temp13_1 + temp13_2 + temp13_3;
-            }
-            else if (currentArc[j] == 14)
-            {
-               int temp14_1 = (inputData[j]) >> 1;
-               int temp14_2 = (inputData[j]) >> 2;
-               int temp14_3 = (inputData[j]) >> 3;
-
-               if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp14_1 += 1;
-                  temp14_2 += 1;
-                  temp14_3 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp14_1 += 1;
-                  temp14_2 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp14_1 += 1;
-                  temp14_3 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp14_2 += 1;
-                  temp14_3 += 1;
-               }
-               else if ((inputData[j] & 1) && summationTypeFlag)
-               {
-                  temp14_1 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp14_2 += 1;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp14_3 += 1;
-               }
-               
-               sumTemp += temp14_1 + temp14_2 + temp14_3;
-            }
-            else if (currentArc[j] == 15)
-            {
-               int temp15_1 = (inputData[j]) >> 1;
-               int temp15_2 = (inputData[j]) >> 2;
-               int temp15_3 = (inputData[j]) >> 3;
-               int temp15_4 = (inputData[j]) >> 4;
-
-               if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_1 += 1;
-                  temp15_2 += 1;
-                  temp15_3 += 1;
-                  temp15_4 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp15_1 += 1;
-                  temp15_2 += 1;
-                  temp15_3 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_1 += 1;
-                  temp15_2 += 1;
-                  temp15_4 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_1 += 1;
-                  temp15_3 += 1;
-                  temp15_4 += 1;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_2 += 1;
-                  temp15_3 += 1;
-                  temp15_4 += 1;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp15_1++;
-                  temp15_2++;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp15_1++;
-                  temp15_3++;
-               }
-               else if ((inputData[j] & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_1++;
-                  temp15_4++;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp15_2++;
-                  temp15_3++;
-               }
-               else if (((inputData[j] >> 1) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_2++;
-                  temp15_4++;
-               }
-               else if (((inputData[j] >> 2) & 1) && ((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_3++;
-                  temp15_4++;
-               }
-               else if (inputData[j] & 1)
-               {
-                  temp15_1++;
-               }
-               else if (((inputData[j] >> 1) & 1) && summationTypeFlag)
-               {
-                  temp15_2++;
-               }
-               else if (((inputData[j] >> 2) & 1) && summationTypeFlag)
-               {
-                  temp15_3++;
-               }
-               else if (((inputData[j] >> 3) & 1) && summationTypeFlag)
-               {
-                  temp15_4++;
-               }
-
-               sumTemp += temp15_1 + temp15_2 + temp15_3 + temp15_4;
-            }
-            else if (currentArc[j] == 16)
-            {
-               sumTemp += inputData[j];
-            }
-            
-            output.push_back(sumTemp);
-         
-         } // End for loop
-      }
-      else if (summatorVersion == 2)
-      {
-         uint64_t sumTemp = 0;
-         vector<int> currentArc(matrixArc[i]);  // getting one line representing architecture for one output
-         
-//         cout << "matrixArc.size() = " << matrixArc.size() << endl << "currentArc.size() = " << currentArc.size() << endl;
-         
-         for (size_t j = 0; j < currentArc.size(); ++j)
-         {
-            if (currentArc[j] == 0)
-            {
-               // the i-th output is not connected to i-th input, thus pass through
-            }
-            else if (currentArc[j] == 1)
-            {
-               sumTemp += inputData[j];
-            }
-            else if (currentArc[j] == 2)
-            {
-               sumTemp += 2 * inputData[j];
-            }
-            else if (currentArc[j] == 3)
-            {
-               sumTemp += 3 * inputData[j];
-            }
-            else if (currentArc[j] == 4)
-            {
-               sumTemp += 4 * inputData[j];
-            }
-            else if (currentArc[j] == 5)
-            {
-               sumTemp += 5 * inputData[j];
-            }
-            else if (currentArc[j] == 6)
-            {
-               sumTemp += 6 * inputData[j];
-            }
-            else if (currentArc[j] == 7)
-            {
-               sumTemp += 7 * inputData[j];
-            }
-            else if (currentArc[j] == 8)
-            {
-               sumTemp += 8 * inputData[j];
-            }
-            else if (currentArc[j] == 9)
-            {
-               sumTemp += 9 * inputData[j];
-            }
-            else if (currentArc[j] == 10)
-            {
-               sumTemp += 10 * inputData[j];
-            }
-            else if (currentArc[j] == 11)
-            {
-               sumTemp += 11 * inputData[j];
-            }
-            else if (currentArc[j] == 12)
-            {
-               sumTemp += 12 * inputData[j];
-            }
-            else if (currentArc[j] == 13)
-            {
-               sumTemp += 13 * inputData[j];
-            }
-            else if (currentArc[j] == 14)
-            {
-               sumTemp += 14 * inputData[j];
-            }
-            else if (currentArc[j] == 15)
-            {
-               sumTemp += 15 * inputData[j];
-            }
-            else if (currentArc[j] == 16)
-            {
-               sumTemp += 16 * inputData[j];
-            }
-         } // End for loop
-         
-         output.push_back(sumTemp);
-               
-      } // End if loop
-   } // End for loop
-      
-   return output;
-}
-//==========================================================================================================================================================
-
-
-
-//=============================================================================================
-vector<uint64_t> TowerSums::overflowChecker(const vector<uint64_t>& inputData, int overflowBit)
-{
-   if (overflowBit < 1 || overflowBit > 63)
-      throw invalid_argument("overflowBit must be between 1 and 63");
-   vector<uint64_t> output;
-   
-
-   for (size_t i = 0; i < inputData.size(); ++i)
-   {
-            
-      // Check if overflow occurred
-      if (inputData[i] >> overflowBit)
-      {
-         // Overflow occurred, saturate to max value at overflowBit number of bits
-         const uint64_t maxValue = (uint64_t{1} << overflowBit) - 1;
-         output.push_back(maxValue);
-
-         // Debugging messages
-         cout << "!!Overflow occurred!! Saturating output to max value! Check results!" << std::endl;
-         cout << "Index: " << i << "Value: " << inputData[i] << std::endl;
-      }
-      else
-      {
-         output.push_back(inputData[i]);
-      }
-   }
-    
-   return output;
-}
-//=============================================================================================
-
-
-
-//====================================================================================================
-vector<uint64_t> TowerSums::trimming(const vector<uint64_t>& inputData, int targetNumberBits, int MSB)
-{
-
-   if (targetNumberBits < 1 || MSB < targetNumberBits || MSB > 63)
-      throw invalid_argument("trimming requires 1 <= targetNumberBits <= MSB <= 63");
-
-   vector<uint64_t> output;
-
-   // Constructing selection mask so to set all bits left of MSB to zero
-   const uint64_t maskInt = (uint64_t{1} << MSB) - 1;
-   
-   int criticalBitNumber = MSB - targetNumberBits;
-
-   for (size_t i = 0; i < inputData.size(); i++)
-   {
-      output.push_back((inputData[i] & maskInt) >> criticalBitNumber);
-//      cout << "inputData[i] = " << inputData[i] << "   " << "output[i] = " << output[i] << endl;
-
-   }
-
-   return output;
-}
-//====================================================================================================
-
-
-
-//============================================================================
-vector<uint64_t> TowerSums::packInteger4e4m(const vector<uint64_t>& inputData)
-{
-   return utilities.pack4e4mFromInt(inputData);
+uint64_t addProduct(uint64_t sum, uint64_t value, uint64_t weight) {
+  if (weight && value > (std::numeric_limits<uint64_t>::max() - sum) / weight)
+    throw std::overflow_error("Tower sum exceeds the uint64_t calculation range");
+  return sum + value * weight;
 }
 
-vector<uint64_t> TowerSums::trimmingWithRounding(const vector<uint64_t>& inputData,
-                                               int targetNumberBits, int MSB)
-{
-   if (targetNumberBits < 1 || MSB < targetNumberBits || MSB > 63)
-      throw invalid_argument("rounding requires 1 <= targetNumberBits <= MSB <= 63");
-   const uint64_t maxInput = (uint64_t{1} << MSB) - 1;
-   const uint64_t maxOutput = (uint64_t{1} << targetNumberBits) - 1;
-   const int shift = MSB - targetNumberBits;
-   vector<uint64_t> output;
-   output.reserve(inputData.size());
-   for (uint64_t value : inputData) {
-      // Python CE-E saturates before rounding, then saturates the rounded result.
-      value = min(value, maxInput);
-      if (shift > 0)
-         value = (value + (uint64_t{1} << (shift - 1))) >> shift;
-      output.push_back(min(value, maxOutput));
-   }
-   return output;
-}
-
-vector<uint64_t> TowerSums::emulateCE_E(const vector<uint64_t>& packed,
-                                     const vector<vector<int>>& architecture,
-                                     int msb, int targetBits)
-{
-   if (targetBits < 1 || targetBits > 19)
-      throw invalid_argument("CE-E targetBits must be between 1 and 19");
-   for (uint64_t value : packed)
-      if (value >= 0x100)
-         throw invalid_argument("CE-E input must be packed 5E3M (8 bits)");
-   for (const auto& row : architecture) {
-      if (row.size() != packed.size())
-         throw invalid_argument("CE-E input count does not match the mapping");
-      for (int weight : row)
-         if (weight < 0 || weight > 16)
-            throw invalid_argument("Mapping weights must be between 0 and 16");
-   }
-   auto decoded = unpackInteger3m(packed);
-   auto trimmed = trimmingWithRounding(decoded, targetBits, msb);
-   auto sums = summation(trimmed, architecture, 2, false);
-   for (auto& sum : sums) {
-      sum = (sum + 8) >> 4;
-      if (sum >= 0x80000)
-         throw overflow_error("CE-E tower input to pack4E4M exceeds 19 bits");
-   }
-   return packInteger4e4m(sums);
-}
-
-vector<uint64_t> TowerSums::emulateCE_H(const vector<vector<uint64_t>>& packed,
-                                     const vector<vector<vector<int>>>& architecture,
-                                     int msb, int targetBits)
-{
-   constexpr size_t words = 6;
-   if (targetBits < 5 || targetBits > 19)
-      throw invalid_argument("CE-H targetBits must be between 5 and 19");
-   if (packed.size() != words)
-      throw invalid_argument("CE-H oneSize input requires six word rows");
-   const size_t inputs = packed[0].size();
-   for (const auto& word : packed) {
-      if (word.size() != inputs)
-         throw invalid_argument("CE-H input rows have inconsistent lengths");
-      for (uint64_t value : word)
-         if (value >= 0x200)
-            throw invalid_argument("CE-H input must be packed 5E4M (9 bits)");
-   }
-   for (const auto& row : architecture) {
-      if (row.size() != inputs)
-         throw invalid_argument("CE-H input count does not match the mapping");
-      for (const auto& channel : row) {
-         if (channel.size() != words)
-            throw invalid_argument("CE-H oneSize mapping requires six word indices");
-         for (int weight : channel)
-            if (weight < 0 || weight > 16)
-               throw invalid_argument("Mapping weights must be between 0 and 16");
-      }
-   }
-   auto decoded = unpackInteger4m(packed);
-   vector<uint64_t> sums(architecture.size(), 0);
-   for (size_t word = 0; word < words; ++word) {
-      auto trimmed = trimming(decoded[word], targetBits - 4, msb);
-      vector<vector<int>> slice(architecture.size(), vector<int>(inputs, 0));
-      for (size_t tower = 0; tower < architecture.size(); ++tower)
-         for (size_t input = 0; input < inputs; ++input)
-            slice[tower][input] = architecture[tower][input][word];
-      // Preserve all fractional bits across the six word sums.
-      sums = addVectors(sums, summation(trimmed, slice, 2, false));
-   }
-   for (auto& sum : sums) {
-      sum >>= 4;
-      if (sum >= 0x80000)
-         throw overflow_error("CE-H tower input to pack4E4M exceeds 19 bits");
-   }
-   return packInteger4e4m(sums);
-}
-//============================================================================
-   
-
-
-//==============================================================================
-vector<string> TowerSums::generateInputShifts( int numberOfItems, int noOfBits )
-{
-   
-   random_device rd;
-   mt19937 gen(rd());
-   uniform_int_distribution<> dis(0, (1 << noOfBits) - 1);
-    
-   vector<string> output;
-
-
-   for (int i = 0; i < numberOfItems; ++i)
-   {
-      output.push_back(bitset<2>(dis(gen)).to_string());
-   }
-
-   return output;
-}
-//==============================================================================
-
-
-
-//===========================================================================================================
-void TowerSums::writeToFile( const vector<uint64_t>& outputValues, int sector, int board, const string& CE_X)
-{
-   
-   // Define the directory path
-    filesystem::path dirPath = "./output/stage_1_tower_sums";
-    dirPath /= CE_X;
-
-   // Check if the directory exists
-   if (!std::filesystem::exists(dirPath))
-   {
-      // Create the directory (including any parent directories)
-      if (filesystem::create_directories(dirPath))
-      {
-         cout << "Directory created successfully: " << dirPath << endl;
-      }
-      else
-      {
-         cerr << "Failed to create directory: " << dirPath << endl;
-      }
-   }
-   else
-   {
-      cout << "Directory already exists: " << dirPath << endl;
-   }
-   
-   
-   // Construct the file path
-   ostringstream filename;
-   filename << dirPath.string() << "/TowerSums_Sector_" << sector << "_Board_" << board << "_" << CE_X << ".txt";
-
-    // Open the file for writing
-    ofstream outFile(filename.str());
-
-    // Check if the file is open
-    if (!outFile.is_open())
-    {
-      cerr << "Error: Could not open the file " << filename.str() << endl;
-      return;
+Result process(const std::vector<uint64_t>& packed, const std::vector<uint64_t>& decoded,
+               const EMap& mapping, const std::vector<bool>& valid,
+               const BitWindow& inputWindow, const BitWindow& sumWindow,
+               std::size_t maxContributions, InputOverflow27 overflow27, const char* region) {
+  if (!valid.empty() && valid.size() != packed.size())
+    throw std::invalid_argument("Input validity mask has the wrong size");
+  Result result;
+  // Each contribution already divides the product by 16. Restore only the
+  // input and sum window scales; never divide the reconstructed energy again.
+  result.inputWindowScale = std::ldexp(1.0L, static_cast<int>(inputWindow.shift()));
+  result.outputScale = std::ldexp(result.inputWindowScale, static_cast<int>(sumWindow.shift()));
+  result.inputs.resize(packed.size());
+  auto& summary = result.summary;
+  for (std::size_t i = 0; i < packed.size(); ++i) {
+    auto& input = result.inputs[i];
+    input.valid = valid.empty() || valid[i];
+    input.packed = packed[i];
+    if (!input.valid) continue;
+    input.decoded = decoded[i];
+    input.saturated27 = input.decoded >= (uint64_t{1} << 27);
+    if (input.saturated27 && overflow27 == InputOverflow27::Reject)
+      throw std::domain_error(std::string(region) + " decoded input " + std::to_string(i) +
+          " = " + std::to_string(input.decoded) + " exceeds the 27-bit maximum 134217727. "
+          "Prepare the input with an appropriate float-to-integer packing constant. "
+          "--input-overflow saturate is available only for explicit saturation studies.");
+    input.clipped27 = std::min(input.decoded, mask(27));
+    input.inputReduction = reduceBits(input.clipped27, inputWindow);
+    input.trimmed = input.inputReduction.value;
+    input.integerPart = input.trimmed >> Config::fractionBits;
+    ++summary.validInputs;
+    summary.saturated27 += input.saturated27;
+    summary.saturatedInputHigh += input.inputReduction.highSaturation;
+    summary.saturatedInputRounding += input.inputReduction.roundingSaturation;
+    summary.inputEnergy += input.decoded;
+    summary.input27Energy += input.clipped27;
+    summary.maximumDecoded = std::max(summary.maximumDecoded, input.decoded);
+  }
+  result.towers.reserve(mapping.size());
+  std::vector<uint64_t> toPack;
+  toPack.reserve(mapping.size());
+  for (const auto& row : mapping) {
+    if (row.size() != packed.size())
+      throw std::invalid_argument("Input count does not match the tower mapping");
+    TowerTrace trace;
+    std::size_t contributions = 0;
+    uint64_t maximumSum = 0;
+    uint64_t idealNumerator = 0, clippedNumerator = 0, trimmedNumerator = 0;
+    for (std::size_t i = 0; i < row.size(); ++i) {
+      if (row[i] < 0 || row[i] > 16)
+        throw std::invalid_argument("Mapping weights must be in the range 0..16");
+      if (!row[i]) continue;
+      if (++contributions > maxContributions)
+        throw std::invalid_argument("Mapping exceeds the configured contribution limit");
+      maximumSum = addProduct(maximumSum, sixteenths(mask(inputWindow.outputBits), row[i]), 1);
+      if (maximumSum > mask(sumWindow.inputBits))
+        throw std::invalid_argument("Configured accumulator width is too small for this mapping's coefficients");
+      auto& input = result.inputs[i];
+      input.totalWeight = addProduct(input.totalWeight, 1, static_cast<uint64_t>(row[i]));
+      if (!input.valid) continue;
+      idealNumerator = addProduct(idealNumerator, input.decoded, row[i]);
+      clippedNumerator = addProduct(clippedNumerator, input.clipped27, row[i]);
+      trimmedNumerator = addProduct(trimmedNumerator, input.trimmed, row[i]);
+      const auto contribution = sixteenths(input.trimmed, static_cast<unsigned>(row[i]));
+      if (contribution > std::numeric_limits<uint64_t>::max() - trace.weightedSum)
+        throw std::overflow_error("Tower sum exceeds the uint64_t calculation range");
+      trace.weightedSum += contribution;
     }
-
-    // Write the vector values to the file
-    for (size_t k = 0; k < outputValues.size(); ++k)
-    {
-      // Format each value as a two-digit hexadecimal
-      outFile << setw(2) << setfill('0') << hex << outputValues[k];
-        
-      // If this is not the last element, write a newline
-      if (k != outputValues.size() - 1)
-      {
-         outFile << "\n";
-      }
-   }
-
-   // Close the file
-   outFile.close();
-    
+    if (trace.weightedSum > mask(sumWindow.inputBits))
+      throw std::overflow_error("Configured accumulator width is too small for the weighted sum");
+    trace.idealEnergy = static_cast<long double>(idealNumerator) / 16;
+    trace.clipped27Energy = static_cast<long double>(clippedNumerator) / 16;
+    trace.trimmedEnergy = static_cast<long double>(trimmedNumerator) * result.inputWindowScale / 16;
+    trace.fractionEnergy = trace.weightedSum * result.inputWindowScale;
+    trace.sumReduction = reduceBits(trace.weightedSum, sumWindow);
+    toPack.push_back(trace.sumReduction.value);
+    summary.mappedInputEnergy += trace.idealEnergy;
+    summary.mapped27Energy += trace.clipped27Energy;
+    summary.afterInputWindowEnergy += trace.trimmedEnergy;
+    summary.afterFractionsEnergy += trace.fractionEnergy;
+    summary.afterSumWindowEnergy += trace.sumReduction.value * result.outputScale;
+    summary.saturatedSumHigh += trace.sumReduction.highSaturation;
+    summary.saturatedSumRounding += trace.sumReduction.roundingSaturation;
+    result.towers.push_back(trace);
+  }
+  Utilities utilities;
+  const auto codes = utilities.pack4e4mFromInt(toPack);
+  for (std::size_t t = 0; t < result.towers.size(); ++t) {
+    auto& trace = result.towers[t];
+    // This shortcut applies to a saturated 19-bit final result, never to a
+    // saturated input. For a smaller configured output width use its encoding.
+    trace.packed = trace.sumReduction.saturated() && sumWindow.outputBits == 19
+                       ? 0xff : codes[t];
+    trace.reconstructed = unpack4E4M(trace.packed);
+    summary.outputEnergy += trace.reconstructed * result.outputScale;
+  }
+  for (const auto& input : result.inputs) {
+    if (!input.valid) continue;
+    summary.unmappedInputs += input.totalWeight == 0;
+    summary.nonconservingInputs += input.totalWeight != 16;
+  }
+  return result;
 }
-//===========================================================================================================
+} // namespace
 
+void BitWindow::validate() const {
+  if (inputBits == 0 || inputBits > 63 || outputBits == 0 || outputBits > 63 ||
+      ignoredHighBits >= inputBits)
+    throw std::invalid_argument("Bit window widths must be in 1..63, with ignoredHighBits < inputBits");
+}
 
+int BitWindow::shift() const {
+  validate();
+  return static_cast<int>(inputBits - ignoredHighBits) - static_cast<int>(outputBits);
+}
+
+Reduced reduceBits(uint64_t value, const BitWindow& window) {
+  window.validate();
+  const unsigned top = window.inputBits - window.ignoredHighBits;
+  const int shift = window.shift();
+  const uint64_t maximum = mask(window.outputBits);
+  if (value >> top) return {maximum, true, false};
+  if (shift < 0) return {value << -shift, false, false};
+  // Kept bits plus the first discarded bit; an extra bit is available for carry.
+  const uint64_t rounded = (value >> shift) + (shift ? ((value >> (shift - 1)) & 1) : 0);
+  if (rounded > maximum) return {maximum, false, true};
+  return {rounded, false, false};
+}
+
+uint64_t unpack4E4M(uint64_t code) {
+  if (code > 0xff) throw std::invalid_argument("4E4M code exceeds 8 bits");
+  const unsigned exponent = (code >> 4) & 15;
+  const uint64_t mantissa = code & 15;
+  if (exponent == 0) return mantissa;
+  if (exponent == 1) return 16 + mantissa;
+  return (33 + 2 * mantissa) << (exponent - 2);
+}
+
+uint64_t sixteenths(uint64_t ms, unsigned k) {
+  if (k < 1 || k > 16)
+    throw std::invalid_argument("A sixteenths coefficient must be in 1..16");
+  if (ms > std::numeric_limits<uint64_t>::max() / k)
+    throw std::overflow_error("Sixteenths product exceeds the uint64_t calculation range");
+  return (ms * k) >> Config::fractionBits;
+}
+
+void Config::validate() const {
+  inputE.validate(); inputH.validate(); sumE.validate(); sumH.validate();
+  if (inputE.inputBits != 27 || inputH.inputBits != 27)
+    throw std::invalid_argument("Input windows operate on 27-bit decoded inputs");
+  if (inputE.outputBits <= fractionBits || inputH.outputBits <= fractionBits)
+    throw std::invalid_argument("Early trimming must retain TB+4 bits, with TB >= 1");
+  for (const auto& w : {inputE, inputH})
+    if (w.outputBits - fractionBits > w.inputBits - w.ignoredHighBits)
+      throw std::invalid_argument("Input window must retain all TB integer bits; at most four zero fraction bits may be appended");
+  if (sumE.outputBits != 19 || sumH.outputBits != 19)
+    throw std::invalid_argument("Final trimming must retain exactly 19 bits");
+  if (sumE.shift() < 0 || sumH.shift() < 0)
+    throw std::invalid_argument("The final sum window must contain at least 19 bits");
+  if (overflow27 != InputOverflow27::Reject && overflow27 != InputOverflow27::Saturate)
+    throw std::invalid_argument("Unknown policy for inputs exceeding 27 bits");
+  if (!maxContributionsE || !maxContributionsH)
+    throw std::invalid_argument("Contribution limits must be positive");
+}
+
+} // namespace tower
+
+// Public E/H entry points used by every input driver and arithmetic test.
+tower::Result TowerSums::emulateCE_E(const std::vector<uint64_t>& packed, const tower::EMap& mapping,
+                const tower::Config& config, const std::vector<bool>& valid) const {
+  using namespace tower;
+  config.validate();
+  for (auto code : packed)
+    if (code > 0xff) throw std::invalid_argument("CE-E input must be an 8-bit 5E3M code");
+  Utilities utilities;
+  return process(packed, utilities.unpack5e3mToInt(packed), mapping, valid,
+                 config.inputE, config.sumE, config.maxContributionsE, config.overflow27, "CE-E");
+}
+
+tower::Result TowerSums::emulateCE_H(const std::vector<std::vector<uint64_t>>& packed, const tower::HMap& mapping,
+                const tower::Config& config, const std::vector<std::vector<bool>>& valid) const {
+  using namespace tower;
+  config.validate();
+  if (packed.empty()) throw std::invalid_argument("CE-H input must have word rows");
+  const std::size_t words = packed.size(), channels = packed.front().size();
+  if (!valid.empty() && valid.size() != words)
+    throw std::invalid_argument("CE-H validity mask has the wrong word count");
+  for (std::size_t word = 0; word < words; ++word) {
+    if (packed[word].size() != channels || (!valid.empty() && valid[word].size() != channels))
+      throw std::invalid_argument("CE-H input/validity rows have inconsistent lengths");
+    for (auto code : packed[word])
+      if (code > 0x1ff) throw std::invalid_argument("CE-H input must be a 9-bit 5E4M code");
+  }
+  Utilities utilities;
+  const auto decoded = utilities.unpack5e4mToInt(packed);
+  std::vector<uint64_t> flat(channels * words), flatDecoded(channels * words);
+  std::vector<bool> flatValid(channels * words, true);
+  for (std::size_t channel = 0; channel < channels; ++channel)
+    for (std::size_t word = 0; word < words; ++word) {
+      const auto i = channel * words + word;
+      flat[i] = packed[word][channel];
+      flatDecoded[i] = decoded[word][channel];
+      if (!valid.empty()) flatValid[i] = valid[word][channel];
+    }
+  EMap flatMap(mapping.size(), std::vector<int>(flat.size()));
+  for (std::size_t t = 0; t < mapping.size(); ++t) {
+    if (mapping[t].size() != channels)
+      throw std::invalid_argument("CE-H channel count does not match the mapping");
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+      if (mapping[t][channel].size() != words)
+        throw std::invalid_argument("CE-H word count does not match the mapping");
+      for (std::size_t word = 0; word < words; ++word)
+        flatMap[t][channel * words + word] = mapping[t][channel][word];
+    }
+  }
+  auto result = process(flat, flatDecoded, flatMap, flatValid,
+                        config.inputH, config.sumH, config.maxContributionsH, config.overflow27, "CE-H");
+  result.words = words;
+  return result;
+}
